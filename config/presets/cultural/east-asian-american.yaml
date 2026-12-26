@@ -1,0 +1,16 @@
+---
+name: east-asian-american
+description: For users who want to track East Asian and US occasions they celebrate.
+domain_priorities: {}
+occasions:
+  - name: Lunar New Year
+    type: cultural
+    calendar: lunisolar
+    date: ""
+    greeting: false
+  - name: Mid-Autumn Festival
+    type: cultural
+    calendar: lunisolar
+    date: ""
+    greeting: false
+traits: {}

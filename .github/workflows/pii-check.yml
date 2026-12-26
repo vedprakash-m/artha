@@ -1,0 +1,82 @@
+name: PII Check
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-gate:
+    name: Privacy gate (shard ${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the whole pushed range is scanned, not only the tip
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Cache gitleaks binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gitleaks-bin
+          key: linux-gitleaks-8.30.1
+
+      - name: Install gitleaks (pinned, checksum-verified)
+        run: |
+          BIN_DIR="${{ runner.temp }}/gitleaks-bin"
+          if [ ! -x "${BIN_DIR}/gitleaks" ]; then
+            VER=8.30.1
+            BASE=https://github.com/gitleaks/gitleaks/releases/download/v${VER}
+            curl -sSfL -o gl.tgz "${BASE}/gitleaks_${VER}_linux_x64.tar.gz"
+            curl -sSfL -o gl.sum "${BASE}/gitleaks_${VER}_checksums.txt"
+            grep "gitleaks_${VER}_linux_x64.tar.gz" gl.sum | sed 's#gitleaks_.*#gl.tgz#' | sha256sum -c -
+            mkdir -p "${BIN_DIR}"
+            tar -xzf gl.tgz -C "${BIN_DIR}" gitleaks
+          fi
+          echo "${BIN_DIR}" >> "$GITHUB_PATH"
+          "${BIN_DIR}/gitleaks" version
+
+      - name: Scan tracked files (shard ${{ matrix.shard }}/3)
+        run: python .githooks/privacy_scan.py --tracked --shard ${{ matrix.shard }}/3
+
+      - name: Scan every commit in the pushed range
+        if: matrix.shard == 1
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_HEAD: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BEFORE="$PR_BASE"
+            TIP="HEAD"
+          else
+            TIP="$PUSH_HEAD"
+          fi
+          # There is no base on a first push; an old tip can also disappear after a force-push.
+          if [ -z "$BEFORE" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            RANGE="$TIP"
+          else
+            RANGE="${BEFORE}..${TIP}"
+          fi
+          echo "scanning range: $RANGE"
+          python .githooks/privacy_scan.py --range "$RANGE"
+
+      - name: Verify demo fixtures contain no real PII
+        if: matrix.shard == 1
+        run: python scripts/demo_catchup.py --verify

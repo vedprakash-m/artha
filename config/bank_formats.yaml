@@ -1,0 +1,60 @@
+# Match exact export headers unless a template explicitly allows extra columns.
+formats:
+  american_express:
+    institution: American Express
+    header: [Date, Description, Amount]
+    columns: {date: Date, description: Description, amount: Amount}
+    date_format: '%m/%d/%Y'
+    spend_sign: positive
+  bank_of_america:
+    institution: Bank of America
+    header: [Date, Description, Amount, Running Bal.]
+    columns: {date: Date, description: Description, amount: Amount}
+    date_format: '%m/%d/%Y'
+    spend_sign: negative
+  capital_one:
+    institution: Capital One
+    header: [Transaction Date, Posted Date, Card No., Description, Category, Debit, Credit]
+    columns: {date: Transaction Date, description: Description, category: Category, debit: Debit, credit: Credit}
+    date_format: '%Y-%m-%d'
+  chase:
+    institution: Chase
+    header: [Transaction Date, Post Date, Description, Category, Type, Amount, Memo]
+    columns: {date: Transaction Date, description: Description, category: Category, amount: Amount}
+    date_format: '%m/%d/%Y'
+    spend_sign: negative
+    nonspend_type: payment
+    keep_zero: true
+  citi:
+    institution: Citi
+    header: [Date, Description, Debit, Credit, Category]
+    columns: {date: Date, description: Description, category: Category, debit: Debit, credit: Credit}
+    date_format: '%b %d, %Y'
+    preamble: true
+  discover_csv:
+    institution: Discover
+    header: [Trans. Date, Post Date, Description, Amount, Category]
+    columns: {date: Trans. Date, description: Description, amount: Amount, category: Category}
+    date_format: '%m/%d/%Y'
+    spend_sign: positive
+  fidelity:
+    institution: Fidelity
+    header: [Date, Transaction, Name, Memo, Amount]
+    columns: {date: Date, description: Name, category: Transaction, amount: Amount}
+    date_format: '%Y-%m-%d'
+    spend_sign: negative
+    nonnegative_type: {column: Transaction, value: CREDIT, match: payment, other: debit}
+    uppercase_category: true
+    keep_zero: true
+  paypal:
+    institution: PayPal
+    header: [Date, Name, Type, Status, Currency, Amount, Fees, Total]
+    columns: {date: Date, description: Name, amount: Amount}
+    date_format: '%m/%d/%Y'
+    spend_sign: negative
+    allow_extra_columns: true
+    include: {Status: Completed, Currency: USD}
+    description_default: PayPal
+    category_default: paypal
+    account_tag: PPBL
+    append_last: true

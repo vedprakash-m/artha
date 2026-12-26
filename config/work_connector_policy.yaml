@@ -1,0 +1,59 @@
+# config/work_connector_policy.yaml
+# Work OS Connector Routing Policy
+
+# Consumed by: scripts/lib/work_connector_router.py  _route_connector(surface, op_type)
+#
+# IMPORTANT: Do NOT add connector routing to config/signal_routing.yaml —
+#   that file governs personal signal→action routing only.
+#   This file is the SOLE authority for work connector surface routing.
+#
+# Format per surface:
+#   primary:             connector name
+#   fallback:            connector name or null
+#   fallback_condition:  when to activate fallback
+#   mode:                async | foreground
+#   timeout_s:           per-surface budget in seconds
+
+entity_cache_ttl_hours: 4  # G7/F21: TTL for entity ID cache (tmp/.m365_query_cache.json)
+
+routing:
+
+  # ── Read surfaces — AI synthesis via WorkIQ ───────────────────────────────
+  calendar_briefing:
+    primary: workiq
+    fallback: m365_query
+    fallback_condition: timeout_90s
+
+  mail_briefing:
+    primary: workiq
+    fallback: m365_query
+    fallback_condition: timeout_90s
+
+  teams_triage:
+    primary: workiq
+    fallback: null
+    fallback_condition: timeout_90s
+
+  # ── Write / identity surfaces — direct MCP only ───────────────────────────
+  m365_write:
+    primary: mcp_direct
+    fallback: null
+    fallback_condition: never      # writes never fall back silently
+
+  m365_identity:
+    primary: mcp_direct
+    fallback: null
+    fallback_condition: never
+
+  # ── Targeted query — structured lookup by ID ──────────────────────────────
+  m365_targeted_query:
+    primary: mcp_direct
+    fallback: workiq
+    fallback_condition: error_or_empty
+
+  # ── Work health dashboards ────────────────────────────────────────────────
+  work_health_dashboards:
+    enabled: false
+    kusto_cli_path: null                        # auto-detected from PATH
+    fallback_to_workiq: true
+    default_environment: null

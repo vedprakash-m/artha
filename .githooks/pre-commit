@@ -1,0 +1,30 @@
+#!/bin/sh
+""":"
+for py in "$HOME/.artha-venvs/.venv-win/Scripts/python.exe" "$HOME/.artha-venvs/.venv/bin/python" python3 python; do
+    if "$py" -c "" >/dev/null 2>&1; then exec "$py" "$0" "$@"; fi
+done
+printf '%s\n' 'privacy hook: no working Python interpreter' >&2
+exit 1
+":"""
+"""
+pre-commit — Artha PII & secrets guard
+=======================================
+Thin entry point: the policy lives in ``.githooks/privacy_scan.py`` so that
+pre-commit, pre-push, ``make pii-scan`` and CI all enforce the same rules.
+
+Layers: forbidden names, secret/PII regexes, pii_guard.py, gitleaks (--staged).
+Fails closed when a scanner cannot run.
+Publication policy is read from the Git index.
+
+Install:  git config core.hooksPath .githooks
+Ref: docs/security.md §1, re-artha §12.9 (WP-00)
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import privacy_scan  # noqa: E402
+
+if __name__ == "__main__":
+    strict = privacy_scan.daily_repo(privacy_scan.ARTHA_DIR)
+    sys.exit(privacy_scan.report(privacy_scan.scan_staged(strict=strict), "Pre-commit", require_denylist=strict))

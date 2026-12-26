@@ -1,0 +1,16 @@
+---
+name: south-asian-american
+description: For users who want to track South Asian and US occasions they celebrate.
+domain_priorities: {}
+occasions:
+  - name: Diwali
+    type: cultural
+    calendar: hindu-lunar
+    date: ""
+    greeting: false
+  - name: Eid al-Fitr
+    type: cultural
+    calendar: islamic-lunar
+    date: ""
+    greeting: false
+traits: {}

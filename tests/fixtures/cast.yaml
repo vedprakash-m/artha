@@ -1,0 +1,33 @@
+# Invented people, places and organisations for tests and examples. None is real.
+# Use only these names, reserved mail domains (example.com, example.org, example.net)
+# and reserved phone numbers (555-0100 to 555-0199).
+people:
+  - Alex Example
+  - Sam Example
+  - Robin Example
+  - Casey Example
+  - Jordan Sample
+  - Taylor Sample
+  - Morgan Sample
+  - Dr. Pat Placeholder
+organisations:
+  - Example Corp
+  - Sample Bank
+  - Example Credit Union
+  - Sample Insurance
+  - Example School
+  - Sample Clinic
+  - Example Airlines
+  - Sample Hotel
+products:
+  - Library Catalogue
+  - Bicycle Rental
+  - Membership Registry
+events:
+  - Reading group
+places:
+  - Exampleville
+  - Sample City
+  - 100 Example Street
+email_domains: [example.com, example.org, example.net]
+phone_prefixes: ["555-01"]

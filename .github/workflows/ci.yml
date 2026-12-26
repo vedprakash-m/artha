@@ -1,0 +1,699 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+
+# Push runs never cancel in-flight verification runs.
+concurrency:
+  group: ci-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # ── Static Quality & Hygiene Gates ──────────────────────────────────────────
+  static-gates:
+    name: Static gates (syntax, ruff, imports, hygiene, schemas, mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Restore mypy cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-3.12-${{ hashFiles('pyproject.toml', 'scripts/**/*.py') }}
+          restore-keys: mypy-${{ runner.os }}-3.12-
+      - name: Syntax, Ruff, imports, state-writes, AST sleep/filename & schema gates
+        run: make lint ruff import-check lint-state-writes hygiene validate PYTHON=python
+      - name: Connector syntax and YAML integrity
+        run: |
+          set -e
+          for f in scripts/connectors/*.py; do
+            python -m py_compile "$f"
+          done
+          python -c "
+          import yaml
+          for path in ('config/connectors.example.yaml', 'config/channels.example.yaml', 'config/actions.yaml'):
+              with open(path, encoding='utf-8') as f:
+                  yaml.safe_load(f)
+          "
+      - name: Capability register, prompt linter & ownership gates
+        run: |
+          python tools/gen_capability_register.py --check
+          python scripts/tools/prompt_linter.py
+          python tools/test_ownership.py --check
+          python -m pytest -p no:cacheprovider tests/dev/test_ownership.py -q --tb=short
+      - name: Strict mypy and credential typing gate
+        run: |
+          make mypy PYTHON=python
+          python tools/run_tests_isolated.py tests/dev/test_credential_typing_gate.py -q --tb=short
+
+  # ── Sharded Core Coverage Export (Ubuntu 3.12 x 4 shards on /dev/shm) ────────
+  core-ubuntu:
+    name: Core coverage shard ${{ matrix.shard }} (ubuntu, 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/artha-age-bin
+          key: linux-age-apt-v1
+      - name: Install age (Linux native encryption tests)
+        run: |
+          bin="$HOME/.local/share/artha-age-bin"
+          if [ ! -x "$bin/age" ] || [ ! -x "$bin/age-keygen" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq age
+            mkdir -p "$bin"
+            cp "$(command -v age)" "$(command -v age-keygen)" "$bin/"
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/age" --version && "$bin/age-keygen" --version
+      - name: Create required runtime directories
+        run: mkdir -p state/career briefings/career
+      - name: Core coverage shard (isolated workspace)
+        run: |
+          export TMPDIR="/dev/shm/artha-tmp-$$" TMP="/dev/shm/artha-tmp-$$" TEMP="/dev/shm/artha-tmp-$$"
+          mkdir -p "$TMPDIR" && chmod 0700 "$TMPDIR"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          out="$RUNNER_TEMP/ubuntu-cov"
+          mkdir -p "$out"
+          UNIT_COV_ARGS=$(make -s print-harness-unit-cov-args)
+          python tools/run_tests_isolated.py \
+            --export-coverage "$out/shard-${{ matrix.shard }}.coverage" \
+            --export-nodeids "$out/shard-${{ matrix.shard }}.nodeids" \
+            tests/catchup_core -m "not scale" -q -p no:cacheprovider --tb=short --durations=25 -n auto \
+            --splitting-algorithm least_duration --splits 4 --group "${{ matrix.shard }}" \
+            --cov=scripts/catchup_core $UNIT_COV_ARGS --cov-branch
+          printf '{"commit":"%s","run_id":"%s","run_attempt":"%s","shard":%s}\n' \
+            "${{ github.sha }}" "${{ github.run_id }}" "${{ github.run_attempt }}" "${{ matrix.shard }}" \
+            > "$out/manifest.json"
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+      - name: Upload 3.12 Ubuntu core shard coverage and node manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ubuntu-cov
+          if-no-files-found: error
+          retention-days: 3
+
+  # ── Core Coverage Merge + Changed-Line Gate (Ubuntu 3.12) ───────────────────
+  tests-ubuntu-312:
+    name: Core coverage floor & changed-line gate (ubuntu, 3.12)
+    needs: [core-ubuntu]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Download 3.12 Ubuntu core shard artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ubuntu-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-*
+          path: ${{ runner.temp }}/ubuntu-shards
+      - name: Combine shards & verify >= 85% line and >= 83% branch floors
+        run: |
+          python tools/merge_windows_coverage.py \
+            --shards-dir "${{ runner.temp }}/ubuntu-shards" --shards 4 --artifact-prefix ubuntu-cov \
+            --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" \
+            --output-xml coverage.xml --rcfile pyproject.toml \
+            --include-target "scripts/catchup_core/*" \
+            --collect-arg=-m --collect-arg="not scale" --fail-under 85 \
+            tests/catchup_core
+          python tools/check_core_coverage.py coverage.xml --minimum=85 --branch-minimum=83
+        env:
+          PYTHONPATH: scripts
+      - name: Changed-line coverage (>= 85% core, >= 95% per security file)
+        env:
+          DIFF_BASE: ${{ github.event.before }}
+        run: |
+          DIFF_RANGE_NOTATION=...
+          # A new branch has no base, and a force-push leaves the old tip unreachable: measure every core
+          # line against the empty tree instead (never weaker than a real base).
+          if [[ "$DIFF_BASE" =~ ^0+$ ]] || ! git cat-file -e "${DIFF_BASE}^{commit}" 2>/dev/null
+          then
+            DIFF_BASE=$(git hash-object -t tree -w --stdin < /dev/null)
+            DIFF_RANGE_NOTATION=..
+          fi
+          make diff-coverage-check PYTHON=python DIFF_BASE="$DIFF_BASE" DIFF_RANGE_NOTATION="$DIFF_RANGE_NOTATION"
+
+  # ── Full Non-Core Suite (slow & dev tests on /dev/shm; backfills at +25s) ──
+  noncore-ubuntu:
+    name: Full non-core suite (ubuntu, 3.12, slow & dev)
+    needs: [core-harness-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/artha-age-bin
+          key: linux-age-apt-v1
+      - name: Install age (Linux native encryption tests)
+        run: |
+          bin="$HOME/.local/share/artha-age-bin"
+          if [ ! -x "$bin/age" ] || [ ! -x "$bin/age-keygen" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq age
+            mkdir -p "$bin"
+            cp "$(command -v age)" "$(command -v age-keygen)" "$bin/"
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/age" --version && "$bin/age-keygen" --version
+      - name: Create required runtime directories
+        run: mkdir -p state/career briefings/career
+      - name: Full non-core suite (including slow & dev tests)
+        run: |
+          export TMPDIR="/dev/shm/artha-tmp-$$" TMP="/dev/shm/artha-tmp-$$" TEMP="/dev/shm/artha-tmp-$$"
+          mkdir -p "$TMPDIR" && chmod 0700 "$TMPDIR"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          UNIT_IGNORES=$(for t in $(make -s print-harness-unit-tests); do printf -- '--ignore=%s ' "$t"; done)
+          python tools/run_tests_isolated.py tests \
+            -m "not scale" --ignore=tests/catchup_core $UNIT_IGNORES \
+            -q --tb=short --durations=25 -n auto
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+
+  # ── POSIX Security Harness Unit Shard (reuses core-ubuntu for tests/catchup_core) ──
+  core-harness-shard:
+    name: Hook and policy coverage unit shard (ubuntu, 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/artha-age-bin
+          key: linux-age-apt-v1
+      - name: Install age (in-memory vault tests run for real, not skipped)
+        run: |
+          bin="$HOME/.local/share/artha-age-bin"
+          if [ ! -x "$bin/age" ] || [ ! -x "$bin/age-keygen" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq age
+            mkdir -p "$bin"
+            cp "$(command -v age)" "$(command -v age-keygen)" "$bin/"
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/age" --version && "$bin/age-keygen" --version
+      - name: Hook and policy unit coverage (isolated workspace)
+        run: |
+          export TMPDIR="/dev/shm/artha-tmp-$$" TMP="/dev/shm/artha-tmp-$$" TEMP="/dev/shm/artha-tmp-$$"
+          mkdir -p "$TMPDIR" && chmod 0700 "$TMPDIR"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          out="$RUNNER_TEMP/harness-cov"
+          mkdir -p "$out"
+          UNIT_TESTS=$(make -s print-harness-unit-tests)
+          COV_ARGS=$(make -s print-harness-cov-args)
+          python tools/run_tests_isolated.py \
+            --export-coverage "$out/shard-1.coverage" \
+            --export-nodeids "$out/shard-1.nodeids" \
+            $UNIT_TESTS -m "not scale" -q -p no:cacheprovider --tb=short --durations=25 -n auto \
+            $COV_ARGS --cov-config=tools/coverage-posix.toml --cov-branch
+          printf '{"commit":"%s","run_id":"%s","run_attempt":"%s","shard":1}\n' \
+            "${{ github.sha }}" "${{ github.run_id }}" "${{ github.run_attempt }}" \
+            > "$out/manifest.json"
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+      - name: Upload 3.12 harness unit coverage and node manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-1
+          path: ${{ runner.temp }}/harness-cov
+          if-no-files-found: error
+          retention-days: 3
+
+  # ── POSIX Security Harness Merge + >=95% Per-File Diff Gate ──────────────────
+  core-harness:
+    name: Hook and policy modules coverage
+    needs: [core-ubuntu, core-harness-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Download 3.12 Ubuntu core shard artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ubuntu-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-*
+          path: ${{ runner.temp }}/ubuntu-shards
+      - name: Download 3.12 harness unit artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: harness-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-1
+          path: ${{ runner.temp }}/harness-shards/harness-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-1
+      - name: Combine harness and core shards (>= 85% combined)
+        run: |
+          UNIT_TESTS=$(make -s print-harness-unit-tests)
+          INCLUDES=$(make -s print-harness-include-args)
+          python tools/merge_windows_coverage.py \
+            --shards-dir "${{ runner.temp }}/harness-shards" --shards 1 --artifact-prefix harness-cov \
+            --extra-group ubuntu-cov 4 "${{ runner.temp }}/ubuntu-shards" tests/catchup_core \
+            --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" \
+            --output-xml coverage-harness.xml --rcfile tools/coverage-posix.toml \
+            --collect-arg=-m --collect-arg="not scale" --fail-under 85 \
+            $INCLUDES $UNIT_TESTS
+        env:
+          PYTHONPATH: scripts
+      - name: Changed-line harness coverage (>= 95% per file)
+        env:
+          DIFF_BASE: ${{ github.event.before }}
+        run: |
+          DIFF_RANGE_NOTATION=...
+          if [[ "$DIFF_BASE" =~ ^0+$ ]] || ! git cat-file -e "${DIFF_BASE}^{commit}" 2>/dev/null
+          then
+            DIFF_BASE=$(git hash-object -t tree -w --stdin < /dev/null)
+            DIFF_RANGE_NOTATION=..
+          fi
+          make diff-coverage-harness-check PYTHON=python \
+            DIFF_BASE="$DIFF_BASE" DIFF_RANGE_NOTATION="$DIFF_RANGE_NOTATION"
+
+  # ── macOS Fast Suite ──────────────────────────────────────────────────────────
+  # One Intel job: arm64 runners are scarce; x64 has capacity and needs more time.
+  tests:
+    name: pytest (${{ matrix.os }}, ${{ matrix.python-version }}, shard ${{ matrix.shard }}/${{ matrix.splits }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26-intel
+            python-version: "3.12"
+            shard: 1
+            splits: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Install age (Linux native encryption tests)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq age
+          command -v age age-keygen
+      - name: Install age (macOS native encryption tests)
+        if: runner.os == 'macOS'
+        # Homebrew has no Intel macOS bottle and a source build takes 8 minutes: use the official release, pinned.
+        run: |
+          url=https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-amd64.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/age.tgz" "$url"
+          echo "1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade  $RUNNER_TEMP/age.tgz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/age.tgz" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/age/age" "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/
+          command -v age age-keygen
+      - name: Create required runtime directories
+        run: mkdir -p state/career briefings/career
+      - name: Run fast test suite (isolated workspace)
+        run: >-
+          python tools/run_tests_isolated.py tests -m "not slow and not scale"
+          -n auto --tb=short --durations=25
+          --splitting-algorithm least_duration --splits ${{ matrix.splits }} --group ${{ matrix.shard }}
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+
+  # ── Sharded Linux 3.11 Fast Matrix (backfills PII/noncore slots) ───────────
+  tests-linux-311:
+    name: pytest (ubuntu-latest, 3.11, shard ${{ matrix.shard }}/2)
+    needs: [static-gates, core-harness-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/artha-age-bin
+          key: linux-age-apt-v1
+      - name: Install age (Linux native encryption tests)
+        run: |
+          bin="$HOME/.local/share/artha-age-bin"
+          if [ ! -x "$bin/age" ] || [ ! -x "$bin/age-keygen" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq age
+            mkdir -p "$bin"
+            cp "$(command -v age)" "$(command -v age-keygen)" "$bin/"
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/age" --version && "$bin/age-keygen" --version
+      - name: Create required runtime directories
+        run: mkdir -p state/career briefings/career
+      - name: Run fast test suite (isolated workspace)
+        run: |
+          export TMPDIR="/dev/shm/artha-tmp-$$" TMP="/dev/shm/artha-tmp-$$" TEMP="/dev/shm/artha-tmp-$$"
+          mkdir -p "$TMPDIR" && chmod 0700 "$TMPDIR"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          python tools/run_tests_isolated.py tests -m "not slow and not scale" \
+            -n auto --tb=short --durations=25 \
+            --splitting-algorithm least_duration --splits 2 --group ${{ matrix.shard }}
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+
+  # ── Sharded Linux 3.14 Fast Matrix (takes earliest post-harness/static slots) ──
+  tests-linux-314:
+    name: pytest (ubuntu-latest, 3.14, shard ${{ matrix.shard }}/2)
+    needs: [core-harness-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/artha-age-bin
+          key: linux-age-apt-v1
+      - name: Install age (Linux native encryption tests)
+        run: |
+          bin="$HOME/.local/share/artha-age-bin"
+          if [ ! -x "$bin/age" ] || [ ! -x "$bin/age-keygen" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq age
+            mkdir -p "$bin"
+            cp "$(command -v age)" "$(command -v age-keygen)" "$bin/"
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/age" --version && "$bin/age-keygen" --version
+      - name: Create required runtime directories
+        run: mkdir -p state/career briefings/career
+      - name: Run fast test suite (isolated workspace)
+        run: |
+          export TMPDIR="/dev/shm/artha-tmp-$$" TMP="/dev/shm/artha-tmp-$$" TEMP="/dev/shm/artha-tmp-$$"
+          mkdir -p "$TMPDIR" && chmod 0700 "$TMPDIR"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          python tools/run_tests_isolated.py tests -m "not slow and not scale" \
+            -n auto --tb=short --durations=25 \
+            --splitting-algorithm least_duration --splits 2 --group ${{ matrix.shard }}
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+
+  # ── Windows Core + Native Contract Shards (3.12 x 5 balanced shards) ────────
+  core-windows:
+    name: Catch-up Windows contracts (3.12, shard ${{ matrix.shard }})
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\age-cache-v1.3.1
+          key: win-age-v1.3.1-c56e8ce2
+      - name: Install age (Windows native encryption tests)
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'age-cache-v1.3.1'
+          $bin = Join-Path $cacheDir 'age'
+          if (-not (Test-Path (Join-Path $bin 'age.exe'))) {
+            $version = 'v1.3.1'
+            $sha256 = 'c56e8ce22f7e80cb85ad946cc82d198767b056366201d3e1a2b93d865be38154'
+            $zip = Join-Path $env:RUNNER_TEMP 'age.zip'
+            Invoke-WebRequest -Uri "https://github.com/FiloSottile/age/releases/download/$version/age-$version-windows-amd64.zip" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha256) { throw 'age archive checksum mismatch' }
+            New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $cacheDir -Force
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $env:PATH = "$bin;$env:PATH"
+          Get-Command age, age-keygen -ErrorAction Stop
+      - name: Isolated core and native credential/action contracts (Python 3.12 coverage export)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'win-cov'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $cov = Join-Path $out "shard-${{ matrix.shard }}.coverage"
+          $nodes = Join-Path $out "shard-${{ matrix.shard }}.nodeids"
+          $winTests = (python -c "import pathlib; t=pathlib.Path('Makefile').read_text(encoding='utf-8'); print(next(l.split('=',1)[1] for l in t.splitlines() if l.startswith('WINDOWS_CONTRACT_TESTS')))").Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+          python tools/run_windows_contracts.py `
+            --export-coverage $cov --export-nodeids $nodes `
+            tests/dev/test_windows_contract_launcher.py @winTests `
+            -m "not slow and not scale" -q --tb=short --durations=25 -n auto `
+            --cov=catchup_core.quarantine_fs_windows --cov=catchup_core.storage_adoption --cov-branch `
+            --splitting-algorithm least_duration --splits 5 --group ${{ matrix.shard }}
+          $manifest = @{
+            commit = "${{ github.sha }}"
+            run_id = "${{ github.run_id }}"
+            run_attempt = "${{ github.run_attempt }}"
+            shard = ${{ matrix.shard }}
+          } | ConvertTo-Json
+          Set-Content -Path (Join-Path $out 'manifest.json') -Value $manifest -Encoding utf8
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+      - name: Upload 3.12 shard coverage and node manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}\win-cov
+          if-no-files-found: error
+          retention-days: 3
+
+  # ── Windows Shard Proof + Coverage Aggregation ──────────────────────────────
+  core-windows-coverage:
+    name: Windows shard completeness & native module coverage
+    needs: [core-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Download 3.12 Windows shard artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: win-cov-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-shard-*
+          path: ${{ runner.temp }}/win-shards
+      - name: Verify disjoint shard union and combine native Windows coverage
+        run: |
+          WIN_TESTS=$(make -s print-windows-contract-tests)
+          python tools/merge_windows_coverage.py \
+            --shards-dir "${{ runner.temp }}/win-shards" --shards 5 \
+            --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}" \
+            --output-xml coverage-windows.xml --rcfile pyproject.toml \
+            --collect-arg=-m --collect-arg="not slow and not scale" \
+            --include-target scripts/catchup_core/quarantine_fs_windows.py \
+            --include-target scripts/catchup_core/storage_adoption.py \
+            tests/dev/test_windows_contract_launcher.py $WIN_TESTS
+          python tools/check_core_coverage.py coverage-windows.xml --minimum=85 --branch-minimum=85
+      - name: Changed-line Windows native coverage (>= 95% per file)
+        env:
+          DIFF_BASE: ${{ github.event.before }}
+        run: |
+          DIFF_RANGE_NOTATION=...
+          if [[ "$DIFF_BASE" =~ ^0+$ ]] || ! git cat-file -e "${DIFF_BASE}^{commit}" 2>/dev/null
+          then
+            DIFF_BASE=$(git hash-object -t tree -w --stdin < /dev/null)
+            DIFF_RANGE_NOTATION=..
+          fi
+          python tools/check_diff_coverage.py coverage-windows.xml \
+            --compare-branch="$DIFF_BASE" --diff-range-notation="$DIFF_RANGE_NOTATION" \
+            --include='scripts/catchup_core/quarantine_fs_windows.py' \
+            --include='scripts/catchup_core/storage_adoption.py' \
+            --fail-under=85 \
+            --per-file-include='scripts/catchup_core/quarantine_fs_windows.py' \
+            --per-file-include='scripts/catchup_core/storage_adoption.py' \
+            --per-file-fail-under=95
+
+  # ── Windows Native & Renewal Contracts Across Python 3.11 and 3.14 ──────────
+  core-windows-py:
+    name: Windows native contracts (${{ matrix.python-version }})
+    needs: [static-gates, core-harness-shard]
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\age-cache-v1.3.1
+          key: win-age-v1.3.1-c56e8ce2
+      - name: Install age (Windows native encryption tests)
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'age-cache-v1.3.1'
+          $bin = Join-Path $cacheDir 'age'
+          if (-not (Test-Path (Join-Path $bin 'age.exe'))) {
+            $version = 'v1.3.1'
+            $sha256 = 'c56e8ce22f7e80cb85ad946cc82d198767b056366201d3e1a2b93d865be38154'
+            $zip = Join-Path $env:RUNNER_TEMP 'age.zip'
+            Invoke-WebRequest -Uri "https://github.com/FiloSottile/age/releases/download/$version/age-$version-windows-amd64.zip" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha256) { throw 'age archive checksum mismatch' }
+            New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $cacheDir -Force
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $env:PATH = "$bin;$env:PATH"
+          Get-Command age, age-keygen -ErrorAction Stop
+      - name: Windows-native & credential contracts
+        run: >-
+          python tools/run_windows_contracts.py
+          tests/dev/test_windows_contract_launcher.py
+          tests/catchup_core/test_quarantine_fs_windows.py
+          tests/catchup_core/test_storage_adoption.py
+          tests/unit/test_credentials_providers.py
+          tests/unit/test_recovery_registry_writers.py
+          tests/unit/test_action_process.py
+          tests/unit/test_hook_portability.py
+          -m "not scale" -q --tb=short --durations=25 -n auto
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"

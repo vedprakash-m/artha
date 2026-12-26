@@ -1,0 +1,16 @@
+---
+name: military-family
+description: For users who want to track military service and remembrance observances.
+domain_priorities: {}
+occasions:
+  - name: Armed Forces Day
+    type: observance
+    calendar: user-defined
+    date: ""
+    greeting: false
+  - name: Veterans Day
+    type: observance
+    calendar: fixed
+    date: "11-11"
+    greeting: false
+traits: {}

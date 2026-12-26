@@ -1,0 +1,35 @@
+# Synthetic Digital fixtures (invented senders). Each case must ground with extract.supports_value.
+domain: digital
+cases:
+  - id: digital-001
+    from: billing@example.com
+    observed_at: "2026-10-28T09:00:00+00:00"
+    message: "Service A: your annual plan renews on November 4, 2026. No action is needed to keep watching."
+    predicate: subscription_renewal_date
+    value: "2026-11-04"
+    quote: "your annual plan renews on November 4, 2026"
+    subject: service_a
+  - id: digital-002
+    from: registrar@example.com
+    observed_at: "2026-10-20T15:30:00+00:00"
+    message: "Domain renewal date: example.com expires on 2026-11-15. Renew now to keep it."
+    predicate: domain_expiry_date
+    value: "2026-11-15"
+    quote: "example.com expires on 2026-11-15"
+    subject: domain_a
+  - id: digital-003
+    from: billing@example.org
+    observed_at: "2026-10-30T11:00:00+00:00"
+    message: "Service B: Payment failed for your Pro licence. Update your card to avoid interruption."
+    predicate: payment_failed
+    value: failed
+    quote: "Payment failed for your Pro licence"
+    subject: service_b
+  - id: digital-004
+    from: billing@example.net
+    observed_at: "2026-10-30T12:00:00+00:00"
+    message: "Service C: Payment declined. Please update your billing details."
+    predicate: payment_failed
+    value: failed
+    quote: "Payment declined"
+    subject: service_c

@@ -1,0 +1,25 @@
+#!/bin/sh
+""":"
+for py in "$HOME/.artha-venvs/.venv-win/Scripts/python.exe" "$HOME/.artha-venvs/.venv/bin/python" python3 python; do
+    if "$py" -c "" >/dev/null 2>&1; then exec "$py" "$0" "$@"; fi
+done
+printf '%s\n' 'privacy hook: no working Python interpreter' >&2
+exit 1
+":"""
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import privacy_scan
+
+if __name__ == "__main__":
+    try:
+        deny = privacy_scan.require_denylist(privacy_scan.ARTHA_DIR)
+        path = Path(sys.argv[1])
+        if not path.is_absolute():
+            path = privacy_scan.ARTHA_DIR / path
+        findings = privacy_scan.message_findings(privacy_scan.ARTHA_DIR, path.read_text(encoding="utf-8"), deny)
+    except (OSError, UnicodeError, IndexError, privacy_scan.ScannerError) as exc:
+        findings = [privacy_scan._scanner_failure(exc)]
+    sys.exit(privacy_scan.report(findings, "Commit message", require_denylist=True))

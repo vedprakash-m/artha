@@ -1,0 +1,16 @@
+---
+name: first-gen-immigrant
+description: For users who want to track occasions across countries after a move.
+domain_priorities: {}
+occasions:
+  - name: Local public holiday
+    type: observance
+    calendar: user-defined
+    date: ""
+    greeting: false
+  - name: National day
+    type: observance
+    calendar: user-defined
+    date: ""
+    greeting: false
+traits: {}

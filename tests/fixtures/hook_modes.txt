@@ -1,0 +1,3 @@
+100755 .githooks/pre-commit
+100755 .githooks/pre-push
+100755 .githooks/commit-msg

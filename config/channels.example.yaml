@@ -1,0 +1,11 @@
+# Channel bridge settings are retained for compatibility only.
+# No channel adapters, push jobs or listeners ship with Artha.
+# See docs/channels.md for supported alternatives.
+schema_version: "1.0"
+defaults:
+  redaction: full
+  push_format: flash
+  max_push_length: 500
+  push_enabled: false
+  listener_host: ""
+channels: {}

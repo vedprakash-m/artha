@@ -1,0 +1,16 @@
+---
+name: european-american
+description: For users who want to track European and US occasions they celebrate.
+domain_priorities: {}
+occasions:
+  - name: Bastille Day
+    type: cultural
+    calendar: fixed
+    date: "07-14"
+    greeting: false
+  - name: Midsummer
+    type: cultural
+    calendar: user-defined
+    date: ""
+    greeting: false
+traits: {}

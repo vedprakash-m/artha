@@ -1,0 +1,23 @@
+# Copy to config/connectors.yaml for a public, no-authentication first source.
+pipeline:
+  # Cumulative collection budget in seconds (integer 55–3600; default 55).
+  # Existing runs retain their recorded budget when resumed.
+  collection_budget_seconds: 55
+connectors:
+  rss_feed:
+    type: feed
+    provider: rss
+    enabled: true
+    auth:
+      method: none
+    fetch:
+      handler: "scripts/connectors/rss_feed.py"
+      feeds:
+        - url: "https://www.nasa.gov/feed/"
+          tag: "nasa"
+          domain: "learning"
+      default_max_results: 25
+      timeout_seconds: 10
+    output:
+      format: jsonl
+      source_tag: "rss"

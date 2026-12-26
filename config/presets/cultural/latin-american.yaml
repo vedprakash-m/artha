@@ -1,0 +1,16 @@
+---
+name: latin-american
+description: For users who want to track Latin American occasions they celebrate.
+domain_priorities: {}
+occasions:
+  - name: Día de los Muertos
+    type: cultural
+    calendar: fixed
+    date: "11-02"
+    greeting: false
+  - name: Semana Santa
+    type: cultural
+    calendar: easter-relative
+    date: ""
+    greeting: false
+traits: {}

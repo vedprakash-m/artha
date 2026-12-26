@@ -1,0 +1,2 @@
+{"id": "msg-123", "subject": "Receipt Notice for Form A", "sender": "agency@example.com", "date": "2000-01-01T10:00:00Z", "body_text": "We have received your Form A application. Your receipt number is IOE0123456789. Person: Person One.", "source": "gmail"}
+{"id": "msg-456", "subject": "Form B Approval Notice", "sender": "agency@example.com", "date": "2000-01-02T11:00:00Z", "body_text": "Good news! Your Form B extension has been approved. New expiry is 2000-02-01. Person: Person Two.", "source": "gmail"}

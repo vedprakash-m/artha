@@ -1,0 +1,27 @@
+# Synthetic Pets fixtures (invented clinic, county and pet names). Each case must ground with extract.supports_value.
+domain: pets
+cases:
+  - id: pets-001
+    from: reminders@example.com
+    observed_at: "1999-12-26T16:00:00+00:00"
+    message: "Example Vet Clinic: Pet A's vaccine is due January 9, 2000. Call us to book."
+    predicate: vaccination_due_date
+    value: "2000-01-09"
+    quote: "vaccine is due January 9, 2000"
+    subject: pet_a
+  - id: pets-002
+    from: appointments@example.com
+    observed_at: "1999-12-30T18:00:00+00:00"
+    message: "Example Vet Clinic: Pet A has a check-up on January 4, 2000 at 10:30 am."
+    predicate: vet_appointment_date
+    value: "2000-01-04"
+    quote: "check-up on January 4, 2000"
+    subject: pet_a
+  - id: pets-003
+    from: licensing@example.org
+    observed_at: "1999-12-23T17:00:00+00:00"
+    message: "Example County Animal Services: the pet licence for Pet A expires 2000-01-13. Renew online."
+    predicate: licence_renewal_date
+    value: "2000-01-13"
+    quote: "pet licence for Pet A expires 2000-01-13"
+    subject: pet_a

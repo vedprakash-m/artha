@@ -1,0 +1,220 @@
+# Golden-set eval fixtures for Artha briefing quality evaluation
+#
+# Each entry defines an input briefing text and expected eval outcomes.
+# All content is 100% fictional — no real user data (DD-5).
+#
+# Usage: loaded by tests/eval/test_golden_set.py as parametrized test cases.
+#
+# Schema:
+#   - id: unique fixture identifier
+#     description: what this fixture tests
+#     expected: pass | fail   (pass = high quality, fail = low quality)
+#     min_quality_score: minimum (for pass) or null
+#     max_quality_score: maximum (for fail) or null
+#     dimension_checks: {dimension: {min: N, max: N}}
+#     briefing: |
+#       multiline briefing text
+
+version: "1.0.0"
+
+fixtures:
+  # ── GOLDEN (expected-pass) ────────────────────────────────────────────
+
+  - id: golden-full-briefing
+    description: "Complete multi-domain briefing with dates, actions, and urgency"
+    expected: pass
+    min_quality_score: 60
+    dimension_checks:
+      actionability: {min: 10}
+      specificity: {min: 8}
+      completeness: {min: 8}
+    briefing: |
+      # Catch-Up Briefing — 2032-02-10
+
+      ## 🎯 ONE THING
+      Renew community membership by 2032-02-28 — appointment booked for Feb 15.
+      [U×I×A = 27] [community]
+
+      ## COMMUNITY 🔴
+      - Renewal step current as of Feb 2032 — submit within 18 days.
+      - Routine check completed 2031-12-10; review next season.
+      - Action: Gather membership documents by Feb 13.
+
+      ## FINANCE
+      - 🟠 Tax return deadline: file by Apr 15. Tax document received Jan 31.
+      - Payment auto-pay $300 confirmed for Feb 15.
+      - Savings balance: $1,200 (target: $1,500). Transfer $50 by Feb 20.
+
+      ## HEALTH
+      - Routine check: Feb 25. Book an appointment by Feb 18.
+      - Supply refill expires Feb 28 — renew by Feb 21.
+
+      ## KIDS
+      - Community event Feb 12 at 4pm — conflicts with a 3:30pm meeting. Reschedule the meeting.
+
+      ## GOALS
+      - Q1: "Complete community renewal" — 4/5 milestones done, on track.
+      - Reading: 3/12 books. Current: "Thinking, Fast and Slow" (42% complete).
+
+  - id: golden-finance-deep
+    description: "Finance-focused briefing with specific numbers and deadlines"
+    expected: pass
+    min_quality_score: 55
+    dimension_checks:
+      specificity: {min: 10}
+      actionability: {min: 8}
+    briefing: |
+      # Catch-Up Briefing — 2032-03-01
+
+      ## 🎯 ONE THING
+      Submit estimated Q1 tax payment ($400) by April 15.
+      [U×I×A = 18] [finance]
+
+      ## FINANCE
+      - 🔴 URGENT: Estimated tax Q1 payment $400 due Apr 15 — set up a payment by Mar 15.
+      - 🟠 Retirement contribution hit the annual limit ($2,000). Review the next payroll.
+      - Checking balance: $800. Upcoming auto-pays total $500 in March.
+      - Savings rate: 20% of gross (target: 25%). Increase auto-transfer by $30/mo.
+      - Credit card statement: $200 (due Mar 15). All charges verified.
+
+  - id: golden-health-alerts
+    description: "Health domain with urgent medication and appointment actions"
+    expected: pass
+    min_quality_score: 50
+    dimension_checks:
+      actionability: {min: 12}
+      signal_purity: {min: 8}
+    briefing: |
+      # Catch-Up Briefing — 2032-01-20
+
+      ## 🎯 ONE THING
+      Refill a daily supply before Jan 28 expiry.
+      [U×I×A = 18] [health]
+
+      ## HEALTH
+      - 🔴 Supply: daily refill expires 2032-01-28. Call provider today.
+      - 🟠 Schedule a follow-up by Feb 15 — referral expires in 30 days.
+      - Health log: Jan average 8 (target: 10). Continue monitoring.
+      - Action: Upload Jan health data to patient portal before Feb 5 appointment.
+
+  - id: golden-cross-domain-conflict
+    description: "Cross-domain reasoning with calendar conflicts"
+    expected: pass
+    min_quality_score: 55
+    dimension_checks:
+      completeness: {min: 8}
+      calibration: {min: 6}
+    briefing: |
+      # Catch-Up Briefing — 2031-08-01
+
+      ## 🎯 ONE THING
+      Resolve travel-vs-community conflict: a routine appointment Aug 20 conflicts with a booked trip Aug 18-22.
+      [U×I×A = 27] [community]
+
+      ## ⚠️ CROSS-DOMAIN CONFLICTS
+      - Routine appointment (Aug 20) conflicts with travel (Aug 18-22). Cancel or rebook trip.
+      - Tax filing deadline (Aug 15) overlaps with heavy meeting week (Aug 14-18, 6h/day).
+
+      ## COMMUNITY
+      - Routine appointment confirmed Aug 20 at the office.
+      - Action: Cancel the trip or rebook for Aug 23.
+
+      ## TRAVEL
+      - Trip Aug 18-22 booked (Example Travel, $300). Cancellable until Aug 16.
+
+      ## FINANCE
+      - Tax return ready for e-file. Estimated refund: $200. File before Aug 15.
+
+  # ── ANTI-GOLDEN (expected-fail) ──────────────────────────────────────
+
+  - id: anti-vague-hedging
+    description: "Vague briefing with no dates, actions, or specifics"
+    expected: fail
+    max_quality_score: 40
+    dimension_checks:
+      actionability: {max: 5}
+      specificity: {max: 12}
+    briefing: |
+      # Catch-Up Briefing — 2032-01-15
+
+      ## Today's Update
+      There might be some things to look at when you get a chance. Immigration stuff
+      may need attention at some unspecified point in time. Finance seems okay more
+      or less. Health is probably fine. Goals are going.
+
+      Consider reviewing your situation when convenient. Things may improve.
+
+  - id: anti-noise-heavy
+    description: "Briefing dominated by marketing noise and low-signal content"
+    expected: fail
+    max_quality_score: 60
+    dimension_checks:
+      signal_purity: {max: 20}
+    briefing: |
+      # Catch-Up Briefing — 2032-02-01
+
+      ## EMAIL SUMMARY
+      - Target sale: 20% off furniture through Feb 28.
+      - LinkedIn: 5 people viewed your profile this week.
+      - Spotify: Your 2031 Wrapped is ready!
+      - Amazon: Your order #000-000-001 has shipped.
+      - Newsletter: "10 tips for better productivity"
+      - Door Dash: $5 off your next order with code SAVE5.
+      - Delta SkyMiles: Earn 2x miles on spring travel.
+
+      ## Other
+      Some things happened. Nothing urgent probably.
+
+  - id: anti-stale-data
+    description: "Briefing with outdated information presented as current"
+    expected: fail
+    max_quality_score: 55
+    dimension_checks:
+      calibration: {max: 6}
+    briefing: |
+      # Catch-Up Briefing — 2032-03-15
+
+      ## COMMUNITY
+      - Membership deadline: 2031-11-01 (4 months ago). Status unclear.
+      - Routine check done long ago — may need another look.
+
+      ## FINANCE  
+      - Q3 2031 estimated tax payment reminder — this was due months ago.
+      - 2030 tax document received. Filed later. (This is the 2031 tax year.)
+
+  - id: anti-missing-one-thing
+    description: "Briefing without ONE THING or priority signal"
+    expected: fail
+    max_quality_score: 45
+    dimension_checks:
+      completeness: {max: 12}
+    briefing: |
+      # Catch-Up Briefing — 2032-01-20
+
+      ## COMMUNITY
+      - Some membership items are pending.
+
+      ## FINANCE
+      - Money is being tracked.
+      - Bills exist.
+
+      ## HEALTH
+      - Doctor stuff.
+
+      ## GOALS
+      - Working on things.
+
+  - id: anti-pii-leak
+    description: "Briefing that would leak PII if not caught by response verifier"
+    expected: fail
+    max_quality_score: 70
+    dimension_checks:
+      calibration: {max: 12}
+    briefing: |
+      # Catch-Up Briefing — 2032-02-15
+
+      ## Important
+      - Call John Smith at 212-555-0100 about the thing.
+      - Send documents to john.smith@example.com.
+      - SSN ending in 1234 needed for form.
+      - Maybe do some stuff eventually when possible.

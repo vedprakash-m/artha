@@ -1,0 +1,239 @@
+{
+  "action": {
+    "script": "action_orchestrator.py",
+    "args": [
+      "--list"
+    ],
+    "base": [
+      0,
+      "(No pending actions)\n",
+      "[WARNING] Signal routing table is empty — falling back to built-in routing.\nERROR: Cannot retrieve age private key from credential store.\nOptions:\n  1. Store in keyring: python -c \"import keyring; keyring.set_password('age-key','artha','<AGE-SECRET-KEY>')\"\n  2. Set env var:     export ARTHA_AGE_KEY=AGE-SECRET-KEY-...\n"
+    ]
+  },
+  "dashboard": {
+    "script": "dashboard_view.py",
+    "args": [],
+    "base": [
+      0,
+      "_No state file found for dashboard._\n\n---\n\n## Domain Status\n\n✅ **Goals** · last updated: 2026-01-01\n\n_Generated: <TIME>_\n",
+      ""
+    ]
+  },
+  "diff": {
+    "script": "diff_view.py",
+    "args": [
+      "--since-session"
+    ],
+    "base": [
+      1,
+      "",
+      "⚠ No session checkpoint found. Run `diff_view.py --snapshot` at catch-up start.\n"
+    ]
+  },
+  "domain": {
+    "script": "domain_view.py",
+    "args": [
+      "goals"
+    ],
+    "base": [
+      0,
+      "---\nstatus: green\nlast_updated: 2026-01-01\n---\nSynthetic\n\n\n---\n_Rendered by domain_view.py · <TIME>_\n",
+      ""
+    ]
+  },
+  "goals": {
+    "script": "goals_view.py",
+    "args": [
+      "--scope",
+      "personal"
+    ],
+    "base": [
+      0,
+      "_No goals found. Use /goals to define goals._\n",
+      ""
+    ]
+  },
+  "items": {
+    "script": "items_view.py",
+    "args": [
+      "--quick"
+    ],
+    "base": [
+      0,
+      "## Quick Wins (≤5 min, phone-ready)\nFound **0** quick tasks\n\n_No quick tasks found. All open items require more time or context._\n\n_Generated: <TIME>_\n",
+      ""
+    ]
+  },
+  "career": {
+    "script": "career_search_view.py",
+    "args": [
+      "--json"
+    ],
+    "base": [
+      1,
+      "⚠ state/career_search.md not found. Run /career eval <URL> to start.\n",
+      ""
+    ]
+  },
+  "power": {
+    "script": "power_half_hour_view.py",
+    "args": [],
+    "base": [
+      0,
+      "⚡ POWER HALF HOUR (30 min)\n─────────────────────────────────\n1. [10 min] OI-001: Synthetic\n─────────────────────────────────\nEst. 10 min | 1 item | Completion: High 🎯\n\n_💡 Tip: Add ⚡ to item descriptions for better selection._\n",
+      ""
+    ]
+  },
+  "relationship": {
+    "script": "relationship_pulse_view.py",
+    "args": [],
+    "base": [
+      1,
+      "⚠️ *state/relationships.md not found.*\n\nRun `/bootstrap relationships` to set up your relationship tracker.\n",
+      ""
+    ]
+  },
+  "retrospective": {
+    "script": "retrospective_view.py",
+    "args": [
+      "--dry-run"
+    ],
+    "base": [
+      0,
+      "# Monthly Retrospective — <MONTH>\n\n⚠️ *Insufficient data: 0 catch-up run(s) in <MONTH>. Minimum 2 required.*\n\nRun more catch-ups during the month for a meaningful retrospective.\n",
+      ""
+    ]
+  },
+  "scorecard": {
+    "script": "scorecard_view.py",
+    "args": [],
+    "base": [
+      0,
+      "## Weekly Life Scorecard\n**Overall: 🟠 2.5/5.0** · <DATE>\n\n| Dimension | Score | Bar | Notes |\n|-----------|-------|-----|-------|\n| 🟠 System Health | 2.0/5 | ████░░░░░░ | insufficient data |\n| 🟡 Goals Progress | 3.0/5 | ██████░░░░ | no goals defined |\n| 🟢 Action Backlog | 4.0/5 | ████████░░ | 1 open (1 P0) |\n| 🟡 Physical Health | 3.0/5 | ██████░░░░ | vault locked or no data |\n| 🔴 Engagement Cadence | 1.0/5 | ██░░░░░░░░ | 0 session(s) this week |\n| 🟠 Work Reflection | 2.0/5 | ████░░░░░░ | Work is not included yet |\n\n_Generated: <TIME>_\n",
+      ""
+    ]
+  },
+  "pr": {
+    "script": "pr_manager.py",
+    "args": [
+      "--view"
+    ],
+    "base": [
+      0,
+      "━━ 📣 PR MANAGER — CONTENT CALENDAR ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nLast scanned: never  ·  Pending drafts: 0\n### 📣 Content Calendar\nNo high-scoring content moments detected this week.\nPosts this month: LinkedIn 0/~8 · FB 0/~8 · IG 0/~8\nTip: Use `/pr draft linkedin` to create a post on any topic.\nCommands: /pr threads · /pr voice · /pr draft <platform> [topic]\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n",
+      ""
+    ]
+  },
+  "eval": {
+    "script": "eval_runner.py",
+    "args": [
+      "--skills"
+    ],
+    "base": [
+      0,
+      "⚠ Skill health: state/personal_skills_cache.json not found — run skills first\n",
+      ""
+    ]
+  },
+  "stale": {
+    "script": "stale_banner.py",
+    "args": [
+      "--coverage-line"
+    ],
+    "base": [
+      0,
+      "Coverage: no fetch recorded — sources were not checked in this Catch-up.\n",
+      ""
+    ]
+  },
+  "preflight": {
+    "script": "preflight.py",
+    "args": [
+      "--read-only"
+    ],
+    "base": [
+      3,
+      "⛔ Cold start detected — config/user_profile.yaml not found.\n   Run /bootstrap or say 'catch me up' to start guided setup.\n",
+      ""
+    ]
+  },
+  "pipeline": {
+    "script": "pipeline.py",
+    "args": [
+      "--health"
+    ],
+    "base": [
+      1,
+      "{\n  \"mode\": \"local\",\n  \"write_authorized\": false,\n  \"connectivity\": \"unknown\",\n  \"health\": \"cached evidence only; nothing checked\",\n  \"scope\": [],\n  \"pre_flight_ok\": false,\n  \"checks\": [\n    {\n      \"name\": \"local profile\",\n      \"severity\": \"P0\",\n      \"passed\": false,\n      \"message\": \"profile metadata is absent\",\n      \"status\": \"unknown\",\n      \"reason\": \"profile metadata is absent\",\n      \"observed_at\": \"<STAMP>\"\n    },\n    {\n      \"name\": \"local State\",\n      \"severity\": \"P0\",\n      \"passed\": true,\n      \"message\": \"resident State directory observed\",\n      \"status\": \"verified\",\n      \"reason\": \"resident State directory observed\",\n      \"observed_at\": \"<STAMP>\"\n    },\n    {\n      \"name\": \"cached connector evidence\",\n      \"severity\": \"P1\",\n      \"passed\": false,\n      \"message\": \"cached connector evidence is unavailable\",\n      \"status\": \"unknown\",\n      \"reason\": \"cached connector evidence is unavailable\",\n      \"observed_at\": \"<STAMP>\"\n    },\n    {\n      \"name\": \"Connector coverage (last fetch)\",\n      \"severity\": \"P1\",\n      \"passed\": false,\n      \"message\": \"unknown \\u2014 no shared Catch-up history\",\n      \"status\": \"failed\",\n      \"reason\": \"unknown \\u2014 no shared Catch-up history\",\n      \"observed_at\": \"<STAMP>\"\n    },\n    {\n      \"name\": \"credential readiness\",\n      \"severity\": \"P1\",\n      \"passed\": false,\n      \"message\": \"credentials were not inspected in local health mode\",\n      \"status\": \"not_applicable\",\n      \"reason\": \"credentials were not inspected in local health mode\",\n      \"observed_at\": \"<STAMP>\"\n    },\n    {\n      \"name\": \"connected provider readiness\",\n      \"severity\": \"P1\",\n      \"passed\": false,\n      \"message\": \"connectivity is unknown until scoped connected diagnosis is requested\",\n      \"status\": \"not_applicable\",\n      \"reason\": \"connectivity is unknown until scoped connected diagnosis is requested\",\n      \"observed_at\": \"<STAMP>\"\n    }\n  ]\n}\n",
+      ""
+    ]
+  },
+  "vault": {
+    "script": "vault.py",
+    "args": [
+      "status"
+    ],
+    "base": [
+      0,
+      "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nVAULT STATUS — <TIME>\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nSESSION: INACTIVE (no lock file — state is encrypted)\n\nState files:\n  [MISSING]   domain_a — no .md or .md.age found\n  [MISSING]   domain_b — no .md or .md.age found\n  [MISSING]   domain_c — no .md or .md.age found\n  [MISSING]   domain_d — no .md or .md.age found\n  [MISSING]   domain_e — no .md or .md.age found\n  [MISSING]   domain_f — no .md or .md.age found\n  [MISSING]   domain_g — no .md or .md.age found\n  [MISSING]   domain_h — no .md or .md.age found\n  [MISSING]   domain_i — no .md or .md.age found\n  [MISSING]   domain_j — no .md or .md.age found\n  [MISSING]   domain_k — no .md or .md.age found\n  [MISSING]   domain_l — no .md or .md.age found\n  [MISSING]   domain_m — no .md or .md.age found\n  [MISSING]   domain_n — no .md or .md.age found\n  [MISSING]   domain_o — no .md or .md.age found\n  [MISSING]   domain_p — no .md or .md.age found\n  [MISSING]   domain_q — no .md or .md.age found\n\nage: ✓ <AGE>\nCredential store key: ✗ NOT found\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n",
+      ""
+    ]
+  },
+  "vault-health": {
+    "script": "vault.py",
+    "args": [
+      "health"
+    ],
+    "base": [
+      1,
+      "  age: ✓ <AGE>\n  Credential store key: ✗ NOT found\n  Public key:   ✗ NOT found — set encryption.age_recipient in config/user_profile.yaml\n  State dir:    ✓ <ROOT>/state\n  Lock file:    ✓ absent (state encrypted)\n  Backup files: ✓ none (clean)\n  GFS backups:  ⚠ none — run vault.py encrypt to create first backup\n  Key backup:   ⚠ NEVER exported — run: backup.py export-key and store securely\nvault.py health: FAILED\n",
+      "ERROR: age_recipient not found. Set encryption.age_recipient in config/user_profile.yaml\n"
+    ]
+  },
+  "state": {
+    "script": "state_guard.py",
+    "args": [
+      "check"
+    ],
+    "base": [
+      1,
+      "🔴 NO STATE BACKUP EXISTS - run: python3 scripts/state_guard.py snapshot\n",
+      ""
+    ]
+  },
+  "core": {
+    "script": "catchup_core/cli.py",
+    "args": [
+      "health"
+    ],
+    "base": [
+      20,
+      "",
+      "cannot read <ROOT>\\config\\catchup_core.yaml: [Errno 2] No such file or directory: '<ROOT>\\\\config\\\\catchup_core.yaml'\n"
+    ]
+  },
+  "local": {
+    "script": "lib/local_paths.py",
+    "args": [
+      "--read-eligible",
+      "--input",
+      "synthetic.jsonl"
+    ],
+    "base": [
+      1,
+      "",
+      "ERROR: pipeline snapshot refused\n"
+    ]
+  },
+  "handoff": {
+    "script": "handoff.py",
+    "args": [
+      "verify"
+    ],
+    "base": [
+      20,
+      "",
+      "unverified: no handoff manifest; stop writes until the other laptop is confirmed stopped and synced\n"
+    ]
+  }
+}

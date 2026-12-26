@@ -1,0 +1,27 @@
+#!/bin/sh
+""":"
+for py in "$HOME/.artha-venvs/.venv-win/Scripts/python.exe" "$HOME/.artha-venvs/.venv/bin/python" python3 python; do
+    if "$py" -c "" >/dev/null 2>&1; then exec "$py" "$0" "$@"; fi
+done
+printf '%s\n' 'privacy hook: no working Python interpreter' >&2
+exit 1
+":"""
+"""Daily pushes are forbidden; public pushes require the exact approved commit."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import privacy_scan  # noqa: E402
+
+def main() -> int:
+    repo = privacy_scan.ARTHA_DIR
+    if privacy_scan.daily_repo(repo):
+        print("daily repository push refused; use git bundle for backups", file=sys.stderr)
+        return 1
+    return privacy_scan.report(privacy_scan.public_push(repo, sys.stdin.read().splitlines(),
+                                                       sys.argv[2] if len(sys.argv) > 2 else ""),
+                               "Public pre-push", repo=repo, require_denylist=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

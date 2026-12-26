@@ -1,0 +1,64 @@
+# config/user_profile.yaml — created by Artha setup wizard
+# Edit to update your information.
+# Full configuration reference: config/user_profile.example.yaml
+# Edit this profile or run the terminal setup wizard described in docs/quickstart.md.
+schema_version: "1.1"
+
+family:
+  primary_user:
+    name: ""
+    emails:
+      gmail: ""          # your Gmail address
+      outlook: ""        # your Outlook/Microsoft address (optional)
+      icloud: ""         # your iCloud address (optional)
+
+household:
+  type: "single"         # single | couple | family
+  tenure: "other"        # owner | renter | other
+
+location:
+  timezone: "Etc/UTC"    # replace with your IANA timezone
+
+domains:
+  finance:
+    enabled: true
+  health:
+    enabled: true
+  home:
+    enabled: true
+  goals:
+    enabled: true
+  calendar:
+    enabled: true
+  comms:
+    enabled: true
+  digital:
+    enabled: true
+  kids:
+    enabled: false
+
+integrations:
+  gmail:
+    enabled: false
+    account: ""
+  google_calendar:
+    enabled: false
+  microsoft_graph:
+    enabled: false
+    account: ""
+  icloud:
+    enabled: false
+    account: ""
+
+briefing:
+  default_format: "standard"
+  archive_enabled: true
+
+privacy:
+  redact_keywords: []
+
+encryption:
+  age_recipient: ""   # paste your age1... public key here after running: age-keygen
+
+private_overrides:
+  device_suppress: []

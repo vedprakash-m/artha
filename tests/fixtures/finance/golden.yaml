@@ -1,0 +1,42 @@
+---
+# Golden file: expected extracted items from finance/emails.jsonl
+# Format: list of expected signals that domain processing should identify
+# Threshold: ≥80% of these signals must appear in extracted output
+
+domain: finance
+schema_version: "1.0"
+extraction_signals:
+  # Utility energy bill
+  - signal: bill_due_date
+    value: "March 25, 2026"
+    source_id: fin-001
+    required: true
+  - signal: bill_amount
+    value: "$287.50"
+    source_id: fin-001
+    required: true
+
+  # Card statement
+  - signal: credit_card_balance
+    value: "$123.45"
+    source_id: fin-002
+    required: true
+  - signal: payment_due_date
+    value: "April 5, 2026"
+    source_id: fin-002
+    required: true
+
+  # Streaming subscription
+  - signal: subscription_renewal
+    keywords: ["example streaming", "$12.00"]
+    source_id: fin-003
+    required: true
+
+  # Transfer received
+  - signal: income_received
+    value: "$250.00"
+    source_id: fin-005
+    required: false  # Optional: income may be classified as transfer
+
+routing_domain: finance
+alert_level_expected: yellow  # Utility bill due + credit card minimum due

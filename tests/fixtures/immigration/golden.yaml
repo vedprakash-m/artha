@@ -1,0 +1,24 @@
+---
+domain: immigration
+schema_version: "1.0"
+extraction_signals:
+  - signal: uscis_receipt_number
+    value: "IOE0000000000"
+    source_id: imm_001
+    required: true
+  - signal: form_type
+    value: "FORM-A"
+    source_id: imm_002
+    required: true
+  - signal: application_approved
+    keywords: ["FORM-B", "approved"]
+    source_id: imm_004
+    required: true
+  - signal: application_expiry
+    keywords: ["January 2, 2001"]
+    source_id: imm_004
+    required: true
+
+routing_domain: immigration
+alert_level_expected: green  # Active cases, no urgent deadlines
+

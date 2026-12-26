@@ -1,0 +1,199 @@
+name: Nightly Full Matrix, Order Randomization & Mutation Check
+
+# Strictly separate from ci.yml.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-314-randomly:
+    name: Order-randomized full test suite (ubuntu, 3.14)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies (dev + randomly)
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev,randomly]"
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+      - name: Run full suite with run-id seeded order randomization
+        run: >-
+          python tools/run_tests_isolated.py tests
+          -p randomly --randomly-seed=${{ github.run_id }} -n 4 --tb=short --durations=25
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+
+  macos-cross-version:
+    name: macOS cross-version matrix (3.11 & 3.14)
+    # Intel runners avoid the arm64 queue; setup-python and Homebrew support x64.
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Install age
+        # Homebrew has no Intel macOS bottle and a source build takes 8 minutes: use the official release, pinned.
+        run: |
+          url=https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-amd64.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/age.tgz" "$url"
+          echo "1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade  $RUNNER_TEMP/age.tgz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/age.tgz" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/age/age" "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/
+          command -v age age-keygen
+      - name: Create required runtime directories
+        run: mkdir -p state/career briefings/career
+      - name: Run fast suite (isolated workspace)
+        run: >-
+          python tools/run_tests_isolated.py tests -m "not slow and not scale"
+          -n 4 --tb=short --durations=25
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+
+  windows-full-unit:
+    name: Cross-platform full suite + .test_durations refresh (windows, 3.12)
+    runs-on: windows-latest
+    # The full run needs about 50 minutes; retain time for the durations refresh.
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Cache age binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\age-cache-v1.3.1
+          key: win-age-v1.3.1-c56e8ce2
+      - name: Install age
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'age-cache-v1.3.1'
+          $bin = Join-Path $cacheDir 'age'
+          if (-not (Test-Path (Join-Path $bin 'age.exe'))) {
+            $version = 'v1.3.1'
+            $sha256 = 'c56e8ce22f7e80cb85ad946cc82d198767b056366201d3e1a2b93d865be38154'
+            $zip = Join-Path $env:RUNNER_TEMP 'age.zip'
+            Invoke-WebRequest -Uri "https://github.com/FiloSottile/age/releases/download/$version/age-$version-windows-amd64.zip" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha256) { throw 'age archive checksum mismatch' }
+            New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $cacheDir -Force
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $env:PATH = "$bin;$env:PATH"
+          Get-Command age, age-keygen -ErrorAction Stop
+      - name: Run full tracked Windows suite (TR-3 cross-platform & scale verification)
+        run: python tools/run_tests_isolated.py tests -n 4 --tb=short --durations=25
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+      - name: Refresh Windows .test_durations for core-windows shards
+        run: >-
+          python tools/run_windows_contracts.py tests/catchup_core
+          tests/dev/test_windows_contract_launcher.py
+          tests/unit/test_credentials_providers.py tests/unit/test_recovery_registry_writers.py
+          tests/unit/test_action_process.py tests/unit/test_action_quarantine.py
+          tests/unit/test_action_queue_durability.py tests/unit/test_hook_portability.py
+          -m "not scale" -n 4 -q --tb=short --store-durations --durations-path .test_durations
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-durations
+          path: .test_durations
+          if-no-files-found: ignore
+          retention-days: 14
+
+  duration-ceiling:
+    name: Non-slow fast-suite duration ceiling check (ubuntu, 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev]"
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+      - name: Verify fast suite finishes within 600s CI budget
+        run: |
+          export TMPDIR="/dev/shm/artha-tmp-$$" TMP="/dev/shm/artha-tmp-$$" TEMP="/dev/shm/artha-tmp-$$"
+          mkdir -p "$TMPDIR" && chmod 0700 "$TMPDIR"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          t0=$(date +%s)
+          python tools/run_tests_isolated.py tests -m "not slow and not scale" -n 4 --tb=short
+          t1=$(date +%s)
+          elapsed=$((t1 - t0))
+          echo "Fast suite elapsed: ${elapsed}s"
+          # The 14,648-test suite takes about 438s; 600s leaves 162s for runner variance.
+          test "$elapsed" -le 600
+        env:
+          PYTHONPATH: scripts
+          ARTHA_NO_REEXEC: "1"
+
+  mutmut-regression:
+    name: Disposable-workspace mutation baseline check (ubuntu, 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            scripts/requirements.txt
+      - name: Install dependencies (dev + nightly)
+        run: uv pip install --system -r scripts/requirements.txt -e ".[dev,nightly]"
+      - name: Verify mutation runner availability in disposable clone
+        run: |
+          python -c "import mutmut; print('mutmut ready')"
+          python tools/run_tests_isolated.py tests/catchup_core/test_release_boundaries.py tests/catchup_core/test_release_regressions.py tests/catchup_core/test_coordinator.py tests/catchup_core/test_triage.py -n 3 -q

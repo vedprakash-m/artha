@@ -1,0 +1,12 @@
+# Career portal scanner configuration.
+schema_version: "1.0"
+companies:
+  - company: Example Co
+    tier: A
+    careers_url: https://example.com/careers
+    enabled: false
+  - company: Example Labs
+    tier: B
+    careers_url: https://example.org/careers
+    enabled: false
+aggregators: []

@@ -1,0 +1,364 @@
+# config/user_profile.example.yaml
+# ─────────────────────────────────────────────────────────────────────────────
+# Artha User Profile — EXAMPLE (fictional placeholder family)
+#
+# Reference only. Setup installs config/user_profile.starter.yaml as config/user_profile.yaml.
+# Edit that local file or use the terminal setup wizard described in docs/quickstart.md.
+#
+# config/user_profile.yaml is the source of truth for your identity and integrations.
+# Never commit the local profile (see .gitignore).
+# ─────────────────────────────────────────────────────────────────────────────
+
+schema_version: "1.1"
+
+# ─── Family ───────────────────────────────────────────────────────────────────
+family:
+  name: "Example"                     # Family surname (used in prompts + briefings)
+  cultural_context: ""                # Optional customs or preferences relevant to your briefings.
+
+  primary_user:
+    name: "Alex Example"
+    nickname: "Alex"                   # Nickname used in briefings
+    role: primary
+    emails:
+      gmail: "mail@example.com"
+      outlook: "outlook@example.com"    # Optional — set "" if not used
+      icloud: "icloud@example.com"       # Optional — set "" if not used
+    phone: "+1 (202) 555-0100"        # Optional — used only in contacts context
+
+  spouse:
+    enabled: true                     # Enable only if applicable
+    name: "Sam Example"
+    role: spouse
+    filtered_briefing: false          # Enable a privacy-filtered briefing if wanted
+
+  children:                           # Empty list [] if no children
+    - name: "Robin Example"
+      age: 7
+      grade: "2nd"
+      school:
+        name: "Example School"
+        district: "Example School District"
+        canvas_url: ""                # Optional Canvas LMS URL
+        canvas_keychain_key: ""       # Optional credential service name
+      milestones:
+        college_prep: false           # Enable only if applicable
+        class_of: 2037
+        new_driver: false
+
+# ─── Household ────────────────────────────────────────────────────────────────
+# Describes who lives together. Controls briefing tone and domain relevance.
+# type:   single | couple | family | multi_gen | roommates
+# tenure: owner | renter | other
+household:
+  type: "family"                       # Change to "single" if living alone, "couple" if no children
+  tenure: "other"
+  adults: 2
+
+# ─── Location ─────────────────────────────────────────────────────────────────
+location:
+  city: "Example City"                   # Replace with your city
+  state: ""                              # Optional state, province or region
+  county: ""                            # Optional; replace with your county
+  country: ""                            # Optional country code
+  lat: 0.0                              # Example only; replace with your latitude (used by NOAA weather skill)
+  lon: 0.0                              # Example only; replace with your longitude
+  timezone: "Etc/UTC"                     # Replace with your IANA timezone
+  property_tax_provider: ""              # See scripts/skills/property_tax.py for supported providers
+  property_parcel_id: ""                 # Your county parcel number (optional)
+  property_tax_url: ""                   # Optional assessor URL; {parcel_id} is replaced at runtime
+
+actions: {}                             # Optional local action settings
+channels: {}                            # Optional local channel settings
+
+alert_thresholds:
+  passport_expiry_days: [180, 90, 60]
+  sprint_ending_days: 3
+  connector_stale_hours: 18
+  connector_critical_hours: 72
+  open_item_overdue_days: 1
+  goal_no_progress_days: 14
+
+# backup:                              # Optional; omit to preserve all encrypted defaults
+#   state_files:
+#     - name: example
+#       sensitive: false
+#   config_files:
+#     - config/example.yaml
+
+# home_assistant:                      # Optional; omit to avoid tracking fictional persons
+#   person_entities:
+#     person.example: "Example Person"
+
+pii_guard:
+  known_names: [] # Names to redact, in any script.
+  blocking_scripts: [] # Scripts that block outbound actions; other scripts are advisory.
+
+work:
+  refresh:
+    run_on_catchup: true
+  newsletter:
+    tone: standard
+    template: standard
+    # sections: [highlights, next_steps] # Optional; omit to preserve all default sections
+  deck:
+    template: standard
+    audience: leadership
+
+# ─── Domains ──────────────────────────────────────────────────────────────────
+# Set enabled: true for domains you want Artha to actively monitor.
+# Domains you leave disabled are simply ignored during catch-up.
+domains:
+  immigration:
+    enabled: true
+    context: >
+      Example: <status note, e.g. visa type and key dates>.
+      Replace with your actual case details — keep this minimal.
+      Full case details live in state/immigration.md.
+  finance:
+    enabled: true
+    institutions:                      # Add sender domains for your financial institutions
+      - "bank.example.com"
+      - "brokerage.example.com"
+    alert_thresholds:
+      bill_due_days: 7                 # Alert N days before bill due
+      low_balance_usd: 1000
+  kids:
+    enabled: true                      # Auto-set based on children list above
+  health:
+    enabled: true
+  travel:
+    enabled: true
+  home:
+    enabled: true
+  shopping:
+    enabled: true
+  goals:
+    enabled: true
+  vehicle:
+    enabled: true
+    vin: ""                            # Optional VIN for NHTSA recall skill
+    vehicles:                          # Optional — used by nhtsa_recalls skill if VIN unknown
+      - make: "Toyota"
+        model: "Camry"
+        year: "2023"
+        vin: ""
+  estate:
+    enabled: false
+  insurance:
+    enabled: true
+  calendar:
+    enabled: true
+  comms:
+    enabled: true
+  social:
+    enabled: true
+  digital:
+    enabled: true
+  boundary:
+    enabled: false                     # Work-life boundary tracking
+  learning:
+    enabled: false                     # Personal learning tracking
+  employment:
+    enabled: false
+    employer: ""
+    workiq_enabled: false              # WorkIQ corporate calendar (Windows only)
+  decisions:
+    enabled: false                     # Active decision log and scenario analysis
+  pets:
+    enabled: false                     # Pet health, vaccinations, vet appointments
+  caregiving:
+    enabled: false                     # Elder care coordination and communications
+  business:
+    enabled: false                     # Side project or small business tracking
+  wellness:
+    enabled: false                     # Fitness, nutrition, and wellness goals
+  community:
+    enabled: false                     # Volunteering, donations, community orgs
+
+# ─── System ───────────────────────────────────────────────────────────────────
+system:
+  artha_dir: ""                        # Root directory — auto-detected from repo location if blank
+  sync_provider: "none"               # onedrive | icloud | dropbox | none
+  venv_path: "~/.artha-venvs/.venv"    # Python venv path (macOS/Linux)
+  venv_path_win: "~/.artha-venvs/.venv-win"  # Python venv path (Windows)
+  python_cmd: "python3"                # Python executable name
+  briefing_timezone: "Etc/UTC"
+  cost_budget_monthly_usd: 25
+
+# ─── Integrations ─────────────────────────────────────────────────────────────
+integrations:
+  gmail:
+    enabled: true
+    account: "mail@example.com"   # Populated during setup
+  google_calendar:
+    enabled: true
+    calendar_ids:
+      primary: "primary"
+      additional:
+        - ""                           # e.g., "shared-calendar@example.com"
+      holidays: ""                    # Optional public holiday calendar ID for your country
+  microsoft_graph:
+    enabled: false
+    account: ""                        # e.g., "outlook@example.com"
+    todo_sync: false
+    todo_lists: {}                     # Existing list IDs for diagnostics; sync is held.
+  icloud:
+    enabled: false
+    account: ""                        # Apple ID email
+  canvas_lms:
+    enabled: true                      # Auto-set true if any child has canvas_url
+  workiq:
+    enabled: false
+    platform: "windows"                # windows-only feature
+    version_pin: "0.x"
+    query_variant: "auto"
+    redact_keywords: []
+    redact_replacement: "[REDACTED]"
+    oi_trigger_keywords:               # Calendar titles that auto-create open items
+      - "Interview"
+      - "Performance Review"
+
+privacy:
+  redact_keywords: []                   # Work output keywords; [] explicitly disables keyword redaction
+
+# ─── Briefing ─────────────────────────────────────────────────────────────────
+briefing:
+  timezone: "Etc/UTC"
+  default_format: "standard"
+  archive_enabled: true                  # Save to briefings/ directory
+  weekend_planner: true
+  monthly_retrospective: true
+
+# ─── Budget ───────────────────────────────────────────────────────────────────
+budget:
+  monthly_api_budget_usd: 25
+  alert_at_percent: 80
+  currency: "USD"
+
+# ─── Encryption ───────────────────────────────────────────────────────────────
+encryption:
+  # After running: age-keygen — paste the PUBLIC key here.
+  # Store PRIVATE key in OS keychain (macOS Keychain / Windows Credential Manager).
+  age_recipient: ""    # e.g., "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+
+# ─── Capabilities (Feature Flags) ────────────────────────────────────────────
+capabilities:
+  gmail_mcp: true
+  calendar_mcp: true
+  gemini_cli: false
+  copilot_cli: false
+
+# ─── Setup Staircase ──────────────────────────────────────────────────────────
+# Tracks setup progress across sessions. Auto-updated by Artha as you configure
+# each integration. Drives contextual suggestions in guide and Briefings.
+# This block shows sample progress; it is not installed by setup.
+setup:
+  archetype: family          # Solo | Couple | Family | Professional | Enterprise
+  completeness: 0.65         # 0.0 → 1.0, auto-calculated from completed_steps
+  next_suggested: "connect Google Calendar"
+  completed_steps:
+    - name_email              # Step 1 — always present after wizard
+    - gmail_oauth             # Optional — Gmail connected
+    - household_type          # Inferred from wizard answer
+  remaining_steps:
+    - google_calendar
+    - outlook_personal
+    - encryption
+    - kids_school
+  vault_encryption: true
+  email_briefings: true
+  weekly_summary: true
+  action_proposals: true
+  ensemble_reasoning: false
+  visual_generation: false
+  proactive_checkin: false
+  todo_sync: false
+  outlook_forwarding: false
+  apple_forwarding: false
+  icloud_direct_api: false
+  preflight_gate: true
+  open_items_tracking: true
+  workiq_calendar: false
+
+# ─── Private overrides ───────────────────────────────────────────────────────
+# Local overrides are kept out of tracked code.
+private_overrides:
+  # Devices, archives, and local files
+  device_suppress: [] # Domains to hide on named computers; [] means none.
+  git_device: "" # Computer approved to run Git for this checkout.
+  personal_archive_root: "" # Personal archive folder; a relative path starts at the checkout.
+  local_doc_roots: [] # Folders to scan for local documents.
+  whatsapp_db_path: "" # Local WhatsApp database path, when explicitly configured.
+  telemetry_reviewed_forks: [] # Previously reviewed telemetry history hashes.
+  corpus_scope: {} # Scope of records permitted in the review corpus.
+
+  # Routing and signal detection
+  routing_keywords: {} # Additional routing phrases grouped by Domain.
+  agent_domain_keywords: {} # Additional phrases for routing requests to agents.
+  email_sender_domains: [] # Additional email sender domains to treat as important.
+  financial_alert_patterns: [] # Additional regular expressions for financial alerts.
+  self_organizer_markers: [] # Labels that identify you as the organizer in imported notes.
+  planning_seed_signals: [] # Initial Planning Signals to include, as structured records.
+  todo_list_names: {} # Names of To Do lists, grouped by their intended use.
+  incident_tracker_names: [] # Additional incident reference prefixes.
+
+  # Accounts and transactions
+  account_aliases: {} # Map account labels in exports to your account keys.
+  account_last4: {} # Map account keys to the last four digits of each account.
+  account_owners: {} # Map account keys to display labels for their owners.
+  merchant_categories: {} # Map merchant names to transaction categories.
+  transaction_category_keywords: {} # Group transaction matching phrases by category.
+  transaction_parsers: {} # Map transaction export filename patterns to parser settings.
+  transaction_csv_mappings: {} # Filename prefix → columns (date, description, amount, optional category), date_format, spend_sign and institution.
+  capital_amount_confirmation_threshold: 200.0 # Amount above which proposals require exact re-entry.
+  currency_symbol: null # Currency symbol used to display amounts.
+  property_tax_account_label: "" # Label used to recognize a property tax account.
+  property_tax_due_pattern: "" # Regular expression for the due date in tax notices.
+
+  # Home, family, health, and local conventions
+  boundary_protected_family_hours: null # Target hours of protected family time per week.
+  boundary_dinner_window: "" # Local dinner window in 24-hour HH:MM-HH:MM format.
+  units: null # Choose metric or imperial; unset uses each feature's default.
+  locale: null # Locale used when formatting career documents.
+  monitored_devices: [] # Device IDs to monitor.
+  school_child_labels: [] # Labels used to match children to their school records.
+  phone_min_digits: null # Minimum number of digits used to match contact numbers.
+  birthday_wish_keywords: null # Phrases recognized as birthday wishes.
+
+  # Travel and immigration
+  passport_expiry_thresholds: {} # Days before expiry that trigger each passport reminder level.
+  case_receipt_prefixes: null # Accepted prefix codes for immigration case receipts.
+  case_terminal_statuses: [] # Additional immigration case statuses considered final.
+  visa_category: "" # Visa preference category to look up in the bulletin.
+  visa_country: "" # Country or chargeability group to look up in the bulletin.
+
+  # Career and connected Work features
+  career_portals: null # List of career portal entries; unset uses the career portals configuration file.
+  career_title_matcher: {} # Rules for matching job titles.
+  career_archetypes: null # Labels used to group career opportunities.
+  career_pdf_paper_size: null # Paper size for career PDFs, such as A4 or Letter.
+  career_pdf_tagline: "" # Optional tagline for career PDFs.
+  work_review_scope_level: null # Target role level used by review narratives.
+  work_review_name: "" # Review label used to look up an existing review period.
+  work_review_milestone_type: "" # Custom label used for review submission milestones.
+  ado_owner_field: "" # Optional field identifier for the owner in Azure DevOps.
+  employer_terms: [] # Employer-specific terms that help rank relevant articles.
+  kb_domain_prefixes: {} # Map knowledge-base prefixes to Domains.
+  program_label: null # Program name shown in knowledge-base entries.
+  program_structure_file: null # Filename of the program structure document.
+  program_context_file: null # Filename of the program context document.
+
+  # Occasions and writing
+  cultural_keywords: [] # Cultural terms recognized when drafting content.
+  tradition_keywords: [] # Terms that identify traditions in source material.
+  occasion_festivals: {} # Festival names and rules used by the occasion tracker.
+  occasion_greetings: {} # Greeting text grouped by occasion or relationship.
+  occasion_language: "" # Language code used for occasion greetings.
+  content_occasion_types: {} # Map occasion kinds to content-moment types.
+  content_moment_types: {} # Moment ID → weight, thread weights and platform list.
+  content_project_moment_type: "" # Optional moment ID for completed projects and try-worthy suggestions.
+  content_platform_audiences: {} # Describe the target audience for each publishing platform.
+  content_audience_notes: "" # Extra audience guidance for writing.
+  voice_profile: {} # Voice, tone, and style settings used when drafting.
+  voice_profile_display: null # Optional text to show when displaying the voice profile.
