@@ -3,6 +3,10 @@ import sys
 import hashlib
 from pathlib import Path
 
+# Before anything else, so that no worker process or test file is created on a computer the owner excluded.
+if (Path.home() / ".artha-local" / "tests-not-allowed-here").exists():
+    raise RuntimeError("Artha tests are blocked on this computer; run them on GitHub or another computer")
+
 # WP-00: hermetic bootstrap MUST run before any Artha module is imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolation  # noqa: E402

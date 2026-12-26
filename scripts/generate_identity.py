@@ -863,6 +863,11 @@ def _generate_routing_yaml(profile: dict) -> None:
     if finance_institutions and "user_routes" in routing:
         routing["user_routes"]["finance_institutions"] = finance_institutions
 
+    extra = _get(profile, "private_overrides.routing_extra_senders", {}) or {}
+    for domain, senders in extra.items():
+        known = routing.setdefault("system_routes", {}).setdefault(domain, {}).setdefault("senders", [])
+        known.extend(sender for sender in senders if sender not in known)
+
     with _ROUTING_PATH.open("w", encoding="utf-8") as f:
         yaml.dump(routing, f, default_flow_style=False, allow_unicode=True)
 

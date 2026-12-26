@@ -98,6 +98,12 @@ def _refresh(work, service):
     return work_map.refresh(work, token=service["token"])
 
 
+def test_context_points_to_configured_extra_detail_files(tmp_path, monkeypatch):
+    _map(tmp_path)
+    monkeypatch.setattr(work_map, "private_override", lambda key, default=None: ["extra/status.md"])
+    assert "live-findings.md, extra/status.md" in work_map.context(tmp_path)
+
+
 def test_a_new_program_from_the_question_link_reaches_every_command_without_code(tmp_path, service):
     _map(tmp_path)
     _answer(tmp_path, "confirmed: true\nprograms:\n  - {name: Beta, role: advise, status: active}\n"

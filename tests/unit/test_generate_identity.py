@@ -345,6 +345,15 @@ class TestMain:
         assert result == 0
         assert not assembled_path.exists()
 
+    def test_extra_routing_senders_are_added_to_the_shipped_ones(self, tmp_path, monkeypatch):
+        self._setup_files(tmp_path, monkeypatch)
+        gi._ROUTING_EXAMPLE_PATH.write_text("system_routes:\n  finance:\n    senders: ['*@bank.example.com']\n", encoding="utf-8")
+        extra = {"finance": ["*@bank.example.com", "*@other.example.com"], "pets": ["*@vet.example.com"]}
+        gi._generate_routing_yaml({"private_overrides": {"routing_extra_senders": extra}})
+        routes = yaml.safe_load(gi._ROUTING_PATH.read_text(encoding="utf-8"))["system_routes"]
+        assert routes["finance"]["senders"] == ["*@bank.example.com", "*@other.example.com"]
+        assert routes["pets"]["senders"] == ["*@vet.example.com"]
+
     def test_validate_reports_synthetic_warning(self, tmp_path, monkeypatch, capsys):
         assembled_path = self._setup_files(tmp_path, monkeypatch)
         profile = yaml.safe_load(gi._PROFILE_PATH.read_text(encoding="utf-8"))

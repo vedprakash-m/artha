@@ -295,6 +295,7 @@ private_overrides:
 
   # Routing and signal detection
   routing_keywords: {} # Additional routing phrases grouped by Domain.
+  routing_extra_senders: {} # Additional email senders for config/routing.yaml, grouped by Domain.
   agent_domain_keywords: {} # Additional phrases for routing requests to agents.
   email_sender_domains: [] # Additional email sender domains to treat as important.
   financial_alert_patterns: [] # Additional regular expressions for financial alerts.
@@ -340,6 +341,7 @@ private_overrides:
   career_pdf_paper_size: null # Paper size for career PDFs, such as A4 or Letter.
   career_pdf_tagline: "" # Optional tagline for career PDFs.
   work_review_scope_level: null # Target role level used by review narratives.
+  work_detail_files: [] # Additional file names under state/work to point to in the Work Briefing.
   work_review_name: "" # Review label used to look up an existing review period.
   work_review_milestone_type: "" # Custom label used for review submission milestones.
   ado_owner_field: "" # Optional field identifier for the owner in Azure DevOps.

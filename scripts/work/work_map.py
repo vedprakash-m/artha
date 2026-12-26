@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from lib.private_overrides import private_override
 from work import bridge_files
 
 CHECK_AFTER_DAYS = 4
@@ -346,7 +347,8 @@ def context(work: Path | None = None) -> str:
         lines.append(f"- {p['name']} ({p.get('role') or 'role unknown'}, {p.get('status') or 'status unknown'})"
                      + (f": {len(streams)} workstreams" if streams else "") + _counts(live, p["name"]))
     lines += warnings(data, live)
-    lines.append("Details in state/work: work-map.yaml, live-sources.md, live-findings.md")
+    details = ["work-map.yaml", "live-sources.md", "live-findings.md", *private_override("work_detail_files", [])]
+    lines.append("Details in state/work: " + ", ".join(details))
     return "\n".join(lines) + "\n"
 
 

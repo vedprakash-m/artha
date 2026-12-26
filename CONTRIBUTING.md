@@ -53,7 +53,6 @@ prompts/              # Domain prompt templates (distributable)
 tests/                # pytest test suite
   unit/               # Unit tests for scripts, connectors, skills
 docs/                 # User-facing documentation
-specs/                # Product specs (PRD, tech spec, UX spec)
 ```
 
 ## Build Pipeline

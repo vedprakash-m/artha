@@ -27,6 +27,16 @@ sys.path.insert(0, str(REPO / "tests"))
 import _isolation as iso  # noqa: E402
 
 
+def test_blocked_computer_refuses_before_any_copy_or_process(tmp_path, monkeypatch, capsys):
+    block = tmp_path / "tests-not-allowed-here"
+    block.touch()
+    monkeypatch.setattr(runner, "TESTS_BLOCKED", block)
+    monkeypatch.setattr(runner, "build_workspace", lambda *_a, **_k: pytest.fail("copied files"))
+    monkeypatch.setattr(runner.subprocess, "run", lambda *_a, **_k: pytest.fail("started a process"))
+    assert runner.main(["tests/unit", "-n", "4"]) == 3
+    assert "blocked on this computer" in capsys.readouterr().err
+
+
 def _git_env():
     env = dict(os.environ)
     clt = Path("/Library/Developer/CommandLineTools")

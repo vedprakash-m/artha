@@ -40,6 +40,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
 MARKER = ".artha-test-workspace"
+# The owner creates this file on a computer where the tests must not run.
+TESTS_BLOCKED = Path.home() / ".artha-local" / "tests-not-allowed-here"
 EMPTY_DIRS = ("state", "state/career", "briefings", "summaries", "tmp", "backups", "scratch")
 # Never copied even when tracked: live data directories keep only legacy template fallbacks.
 _DATA_PREFIXES = ("briefings/", "summaries/", "tmp/", "backups/", "output/")
@@ -646,6 +648,10 @@ def _xml_reports(args: list[str], checkout: Path) -> list[Path]:
 
 
 def main(argv: list[str]) -> int:
+    if TESTS_BLOCKED.exists():
+        print(f"Artha tests are blocked on this computer ({TESTS_BLOCKED}). "
+              "Run them on GitHub or another computer. Only the owner removes this block.", file=sys.stderr)
+        return 3
     root = Path(__file__).resolve().parent.parent
     if "--diagnose" in argv and "--private-work" not in argv:
         print("--diagnose requires --private-work", file=sys.stderr)

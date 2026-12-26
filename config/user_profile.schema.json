@@ -244,6 +244,11 @@
           "description": "Personal routing aliases keyed by registered Domain; invalid entries are ignored at load.",
           "additionalProperties": { "type": "array", "items": { "type": "string" } }
         },
+        "routing_extra_senders": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        },
+        "work_detail_files": {"$ref": "#/$defs/privateStringList"},
         "agent_domain_keywords": {"type": "object"},
         "email_sender_domains": {"$ref": "#/$defs/privateStringList"},
         "financial_alert_patterns": {"$ref": "#/$defs/privateStringList"},

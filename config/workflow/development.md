@@ -5,7 +5,9 @@
 3. State assumptions and verifiable acceptance cases. The owner's implementation request authorizes routine local fixes;
    it does not manufacture another adult's consent, external-action approval, live UAT or a release decision.
 4. Reproduce defects with synthetic, isolated tests, then repair the relevant boundary. Use `tools/run_tests_isolated.py`
-   for the full suite; never exercise production persistence to validate code.
+   for the full suite; never exercise production persistence to validate code. When
+   `~/.artha-local/tests-not-allowed-here` exists, tests must not run on that computer in any form: use GitHub or
+   another computer. Never remove the file, bypass it, or run a copy without the check; only the owner decides.
 5. Run the applicable quality gates, generated-register checks and privacy scan. Record actual results and remaining gaps.
    CI checks capability-register drift with `python tools/gen_capability_register.py --check`; run it locally before a push.
 6. Light mode is the only operating mode: `cutover` stays `false` and there is no release, signature, renewal or
