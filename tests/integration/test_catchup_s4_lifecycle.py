@@ -115,6 +115,7 @@ if not os.environ.get("TEST_REAL"):
         (health_check_writer, "record_completed", "history"),
         (state_guard, "protect", "protect"),
         (handoff, "seal_final", "seal"),
+        (handoff, "_record_exact_acceptance", "acceptance"),
         (handoff, "mark_pending", "marker"),
     ):
         boundary(module, name, label)
@@ -343,6 +344,109 @@ def _finish(install: Install, run: dict, host: str = "first", **kwargs) -> dict:
                                       install.draft(host, run["run_id"])], **kwargs)
     assert code == 0 and data["outcome"] == "completed", data
     return data
+
+
+def _owner_check(install, monkeypatch, host="first"):
+    # Use the same non-recording handoff check as the owner archive command.
+    with monkeypatch.context() as ctx:
+        ctx.setenv("TEST_HOOK", """
+result = handoff.verify(root, record=False)
+print(json.dumps({"status": result.status, "permission": result.permission,
+                  "acceptance": result.acceptance_status}))
+raise SystemExit(0 if result.status == "verified" else 20)
+""")
+        result = install.command(host, [])
+    return result.returncode, json.loads(result.stdout)
+
+
+def test_f16_finish_accepts_exact_seal_on_this_host_only(install, monkeypatch):
+    run = _ready(install)
+    _finish(install, run)
+    assert _owner_check(install, monkeypatch) == (0, {
+        "status": "verified", "permission": True, "acceptance": "valid",
+    })
+    assert _owner_check(install, monkeypatch, "second")[0] == 20
+
+
+@pytest.mark.parametrize("changed", [None, "manifest", "file", "conflict", "progress", "pending", "legacy", "unreadable"])
+def test_f16_acceptance_replay_after_clean_seal(install, monkeypatch, changed):
+    run = _ready(install)
+    path = Path(install.draft("first", run["run_id"]))
+    args = ["finish", "--run-id", run["run_id"], "--briefing", str(path)]
+    assert install.command("first", args, kill="acceptance:before").returncode == 86
+    manifest = install.root / "state" / ".handoff.json"
+    sealed = manifest.read_bytes()
+    assert _json(manifest)["completed_run"] == run["run_id"]
+    assert _owner_check(install, monkeypatch)[0] == 20
+    if changed == "manifest":
+        sealed += b"\n"
+        manifest.write_bytes(sealed)
+    if changed == "file":
+        (install.root / "state/goals.md").write_text(_goals("Another revision."), encoding="utf-8")
+    if changed == "conflict":
+        (install.root / "state/goals-first.md").write_text(_goals("Conflict copy."), encoding="utf-8")
+    if changed in {"progress", "pending", "unreadable"}:
+        import hashlib
+        marker = hashlib.sha256(str(install.root.resolve()).encode()).hexdigest()[:16]
+        parent = install.root / "first/light-handoff"
+        parent.mkdir(exist_ok=True)
+        evidence = parent / (marker + (".progress.json" if changed == "progress" else ".json"))
+        protected = (b"{" if changed == "unreadable" else
+                     b'{"schema_version":1,"pending_run":"another","host":"first","manifest_revision":"prior"}')
+        evidence.write_bytes(protected)
+    if changed == "legacy":
+        local_checkpoint = install.root / "first" / "pipeline-checkpoint.json"
+        checkpoint = _json(local_checkpoint)
+        del checkpoint["final_manifest_revision"]
+        local_checkpoint.write_text(json.dumps(checkpoint), encoding="utf-8")
+    code, result = install.call("first", args)
+    assert code == 0 and result["outcome"] == "completed"
+    assert bool(result.get("handoff_warning")) is bool(changed)
+    assert manifest.read_bytes() == sealed
+    assert _owner_check(install, monkeypatch)[0] == (20 if changed else 0)
+    if changed in {"progress", "pending", "unreadable"}:
+        assert evidence.read_bytes() == protected
+    if changed:
+        assert not path.parent.exists()
+        assert _ready(install)["run_id"] != run["run_id"]
+        assert len(_rows(install)) == _count(install) == 1
+
+
+def test_f16_start_settles_sealed_run_with_acceptance_warning(install):
+    run = _ready(install)
+    draft = install.draft("first", run["run_id"])
+    assert install.command("first", ["finish", "--run-id", run["run_id"], "--briefing", draft],
+                           kill="acceptance:before").returncode == 86
+    (install.root / "state/goals.md").write_text(_goals("Another revision."), encoding="utf-8")
+    next_run = _ready(install)
+    assert next_run["run_id"] != run["run_id"]
+    assert any("handoff acceptance is unverified" in str(warning) for warning in next_run["warnings"])
+    assert len(_rows(install)) == _count(install) == 1
+
+
+@pytest.mark.parametrize("later", [None, "refusal", "edit"])
+def test_f16_finish_clears_only_refusals_for_its_verified_writes(install, monkeypatch, later):
+    run = _ready(install)
+    monkeypatch.setenv("TEST_HOOK", """
+from lib.write_refusals import record_refusal
+record_refusal(root / "state/goals.md", "earlier goal refusal")
+record_refusal(root / "state/open_items.md", "unrelated refusal")
+""")
+    code, result = install.call("first", ["write", "--run-id", run["run_id"], "--target",
+                                          "state/goals.md", "--expected-revision", run["revisions"]["state/goals.md"]],
+                                stdin=_goals("Verified saved goals."))
+    assert code == 0 and result["outcome"] == "saved"
+    monkeypatch.delenv("TEST_HOOK")
+    if later == "edit":
+        (install.root / "state/goals.md").write_text(_goals("Another revision."), encoding="utf-8")
+    if later == "refusal":
+        monkeypatch.setenv("TEST_HOOK", """
+from lib.write_refusals import record_refusal
+record_refusal(root / "state/goals.md", "later goal refusal")
+""")
+    _finish(install, run)
+    refusals = _json(install.root / "first/write-refusals.json")["refusals"]
+    assert {Path(name).name for name in refusals} == ({"open_items.md", "goals.md"} if later else {"open_items.md"})
 
 
 def _rows(install: Install) -> list[dict]:

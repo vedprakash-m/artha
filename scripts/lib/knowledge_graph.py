@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     episode_key TEXT UNIQUE NOT NULL,
     source_type TEXT NOT NULL,
     raw_content TEXT,
+    source      TEXT,
     ingested_at TEXT NOT NULL,
     quality     TEXT NOT NULL DEFAULT 'raw'
 );
@@ -808,16 +809,22 @@ def _graph_key(value: str) -> str:
     return "masked-" + hashlib.sha256(value.casefold().encode()).hexdigest()
 
 
-def clean_personal_graph(db_path: Path, *, apply: bool = False) -> dict[str, int | bool | str]:
+def clean_personal_graph(
+    db_path: Path, *, apply: bool = False, artha_dir: Path | None = None,
+) -> dict[str, int | bool | str]:
     """Remove identifiable Work rows and mask legacy Personal text without retaining old index pages."""
     _mask_graph_text(None)
+    from lib.private_overrides import WorkKnowledgePaths
+
+    policy = WorkKnowledgePaths(artha_dir or KnowledgeGraph._default_artha_dir())
     if db_path.is_symlink() or not db_path.is_file():
         raise ValueError("Existing Personal knowledge graph required")
     mode = "rw" if apply else "ro"
     backup_path = None
     with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode={mode}", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
-        conn.create_function("work_provenance", -1, _work_provenance)
+        conn.create_function("work_provenance", -1, lambda *values: _work_provenance(*values)
+                             or any(policy.matches_source(value) for value in values))
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA temp_store=MEMORY")
         if apply:
@@ -837,8 +844,10 @@ def clean_personal_graph(db_path: Path, *, apply: bool = False) -> dict[str, int
                 backup_path.unlink(missing_ok=True)
                 raise
         # A legacy key alone cannot distinguish Personal and Work sources.
-        conn.execute("""CREATE TEMP TABLE removed_episodes AS SELECT id FROM episodes
-                        WHERE work_provenance(source_type)
+        episode_source = ",source" if any(row["name"] == "source" for row in conn.execute(
+            "PRAGMA table_info(episodes)")) else ""
+        conn.execute(f"""CREATE TEMP TABLE removed_episodes AS SELECT id FROM episodes
+                        WHERE work_provenance(source_type{episode_source})
                            OR episode_key LIKE 'structured-bootstrap-%'
                            OR episode_key LIKE 'sharepoint:%'
                            OR EXISTS (
@@ -877,17 +886,58 @@ def clean_personal_graph(db_path: Path, *, apply: bool = False) -> dict[str, int
         })
         removed = {table: conn.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0]
                    for table, where in removals.items()}
+        affected_sources: set[str] = set()
+        provenance_columns = ("source", "source_episode_id", "entity_id", "project_id", "from_entity", "to_entity")
+        episode_sources = {}
+        entity_sources: dict[str, tuple[str | None, int | None]] = {}
+        linked_sources: dict[int, set[str]] = {}
+
+        def record_sources(row: sqlite3.Row, table: str) -> None:
+            fields = dict(row)
+            if fields.get("source"):
+                affected_sources.add(fields["source"])
+            episode = fields.get("source_episode_id")
+            if table == "episodes":
+                episode = fields["row_number"]
+                affected_sources.update(linked_sources.get(episode, ()))
+            if episode_sources.get(episode):
+                affected_sources.add(episode_sources[episode])
+            for column in provenance_columns[2:]:
+                source, parent = entity_sources.get(fields.get(column), (None, None))
+                if source:
+                    affected_sources.add(source)
+                if episode_sources.get(parent):
+                    affected_sources.add(episode_sources[parent])
+
+        def table_columns(table: str) -> dict[str, str]:
+            return {row["name"]: row["type"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+        schemas = {table: table_columns(table) for table in removals}
         if apply:
+            if episode_source:
+                episode_sources = {row["id"]: row["source"] for row in conn.execute("SELECT id,source FROM episodes")}
+            for row in conn.execute("SELECT id,source,source_episode_id FROM entities"):
+                source, episode = row["source"], row["source_episode_id"]
+                entity_sources[row["id"]] = (source, episode)
+                if episode is not None and source:
+                    linked_sources.setdefault(episode, set()).add(source)
+            for table, where in removals.items():
+                columns = [name for name in provenance_columns if name in schemas[table]]
+                if removed[table] and (columns or table == "episodes"):
+                    select = ",".join(("rowid AS row_number", *columns))
+                    for row in conn.execute(f"SELECT {select} FROM {table} WHERE {where}"):
+                        record_sources(row, table)
             conn.execute("PRAGMA defer_foreign_keys=ON")
             for table, where in reversed(removals.items()):
                 conn.execute(f"DELETE FROM {table} WHERE {where}")
         masked_rows = uncertain_kept = 0
         for table, removal in removals.items():
-            columns = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})") if row["type"] == "TEXT"]
+            columns = [name for name, value_type in schemas[table].items() if value_type == "TEXT"]
             if not columns:
                 continue
             where = f"NOT COALESCE(({removal}), 0)"
-            for row in conn.execute(f"SELECT rowid AS row_number, {','.join(columns)} FROM {table} WHERE {where}").fetchall():
+            selected = columns + [name for name in provenance_columns if name in schemas[table] and name not in columns]
+            for row in conn.execute(f"SELECT rowid AS row_number, {','.join(selected)} FROM {table} WHERE {where}").fetchall():
                 source = row["source"] if "source" in columns else None
                 episode_key = row["episode_key"] if "episode_key" in columns else None
                 domain = row["domain"] if "domain" in columns else None
@@ -907,6 +957,7 @@ def clean_personal_graph(db_path: Path, *, apply: bool = False) -> dict[str, int
                 if changes:
                     masked_rows += 1
                     if apply:
+                        record_sources(row, table)
                         fields = ",".join(f"{name}=?" for name in changes)
                         conn.execute(f"UPDATE OR ABORT {table} SET {fields} WHERE rowid=?",
                                      (*changes.values(), row["row_number"]))
@@ -923,6 +974,9 @@ def clean_personal_graph(db_path: Path, *, apply: bool = False) -> dict[str, int
                 fields = match[1].replace("NEW.", "")
                 conn.execute(f"INSERT INTO kb_search(entity_id,content,domain,source_type) SELECT {fields} FROM {table}")
             conn.execute("INSERT INTO kb_search(kb_search) VALUES ('optimize')")
+            from kb_bootstrap import invalidate_personal_hash_cache
+
+            invalidate_personal_hash_cache(affected_sources, policy.root)
             conn.commit()
             conn.execute("VACUUM")
             if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
@@ -1103,6 +1157,9 @@ class KnowledgeGraph:
         work_store: bool = False,
     ) -> None:
         self._artha_dir = artha_dir or self._default_artha_dir()
+        from lib.private_overrides import WorkKnowledgePaths
+
+        self._work_paths = WorkKnowledgePaths(self._artha_dir)
         self._db_path = db_path or self._resolve_db_path(self._artha_dir)
         if work_store:
             if db_path is not None:
@@ -1121,17 +1178,29 @@ class KnowledgeGraph:
         self._conn = _open_kb(self._db_path)
         self._ensure_schema()
 
+    def is_work_source(self, *values: Any) -> bool:
+        return _work_provenance(*values) or any(self._work_paths.matches_source(value) for value in values)
+
     def _check_scope(self, *values: Any) -> None:
-        if not self._work_store and _work_provenance(*values):
+        if not self._work_store and self.is_work_source(*values):
             raise ValueError("Work content is not allowed in the Personal knowledge graph")
 
+    def _episode_is_work(self, episode_id: int | str | None) -> bool:
+        if episode_id is None or self._work_store:
+            return False
+        row = self._conn.execute(
+            "SELECT episode_key,source_type,source FROM episodes WHERE id=?", (episode_id,),
+        ).fetchone()
+        if row is not None and self.is_work_source(*row):
+            return True
+        sources = self._conn.execute(
+            "SELECT source_type,source FROM entities WHERE source_episode_id=?", (episode_id,),
+        ).fetchall()
+        return bool(sources) and all(self.is_work_source(*source) for source in sources)
+
     def _check_episode_scope(self, episode_id: int | None) -> None:
-        if episode_id is not None and not self._work_store:
-            row = self._conn.execute(
-                "SELECT episode_key,source_type FROM episodes WHERE id=?", (episode_id,),
-            ).fetchone()
-            if row is not None:
-                self._check_scope(*row)
+        if self._episode_is_work(episode_id):
+            raise ValueError("Work content is not allowed in the Personal knowledge graph")
 
     def _check_entity_scope(self, entity_id: str) -> None:
         if not self._work_store:
@@ -1270,6 +1339,12 @@ class KnowledgeGraph:
                 raise
         else:
             self._migrate_schema_if_needed(row["value"])
+        if "source" not in {row["name"] for row in self._conn.execute("PRAGMA table_info(episodes)")}:
+            try:
+                self._conn.execute("ALTER TABLE episodes ADD COLUMN source TEXT")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
     def _migrate_schema_if_needed(self, current_version: str) -> None:
         """Additive-only migration. Pattern mirrors action_queue._migrate_schema_if_needed()."""
@@ -1418,6 +1493,11 @@ class KnowledgeGraph:
         *,
         enforce_confidence: bool = False,
     ) -> bool:
+        if not self._work_store and (
+            self.is_work_source(row["domain"], row["source_type"], row["source"])
+            or self._episode_is_work(row["source_episode_id"])
+        ):
+            return False
         entity = _row_to_entity(row)
         if self._terminal_lifecycle(entity.lifecycle_stage):
             return False
@@ -1522,6 +1602,30 @@ class KnowledgeGraph:
 
         return sorted(results, key=lambda x: -x[1])[:limit]
 
+    def _search_provenance_allowed(self, row: sqlite3.Row) -> bool:
+        kind, identifier = row["source_type"], row["entity_id"]
+        if self.is_work_source(row["domain"]):
+            return False
+        if kind == "episode":
+            return not self._episode_is_work(identifier)
+        if kind == "community":
+            summary = self._conn.execute(
+                "SELECT entity_ids FROM community_summaries WHERE community_id=?", (identifier,),
+            ).fetchone()
+            return summary is not None and self._community_read_allowed(summary)
+        tables = {"document": ("documents", None), "decision": ("decisions", "entity_id"),
+                  "milestone": ("milestones", "project_id"), "kusto_query": ("kusto_queries", None),
+                  "accomplishment": ("accomplishments", None)}
+        if kind not in tables:
+            return True
+        table, entity_column = tables[kind]
+        columns = f"source,{entity_column}" if entity_column else "source"
+        provenance = self._conn.execute(f"SELECT {columns} FROM {table} WHERE id=?", (identifier,)).fetchone()
+        return provenance is None or (
+            not self.is_work_source(provenance[0])
+            and (not entity_column or not provenance[1] or self._entity_for_read(provenance[1]) is not None)
+        )
+
     def search(
         self,
         query: str,
@@ -1608,6 +1712,9 @@ class KnowledgeGraph:
                     entity_summary = entity.summary
                 else:
                     row_domain = row["domain"] or None
+                    if not self._work_store and not self._search_provenance_allowed(row):
+                        denied += 1
+                        continue
                     if not self._scope_allows(
                         {
                             "kind": "search_result",
@@ -1783,6 +1890,9 @@ class KnowledgeGraph:
             return []
         edges: list[Edge] = []
         for row in rows:
+            if not self._work_store and (self.is_work_source(row["source"])
+                                         or self._episode_is_work(row["source_episode_id"])):
+                continue
             if float(row["confidence"] or 0.5) < _DQ_MIN_CONFIDENCE:
                 continue
             if (
@@ -1941,6 +2051,9 @@ class KnowledgeGraph:
             second_hop: bool,
         ) -> str | None:
             nonlocal used_tokens
+            if not self._work_store and (self.is_work_source(row["source"])
+                                         or self._episode_is_work(row["source_episode_id"])):
+                return None
             edge = _row_to_edge(row)
             if not _keep_edge(edge):
                 return None
@@ -2349,6 +2462,7 @@ class KnowledgeGraph:
                     "excerpt": (row["raw_content"] or "")[:300],
                 }
                 for row in rows
+                if not self._episode_is_work(row["id"])
             ]
 
         if not entity_mentions:
@@ -2382,6 +2496,7 @@ class KnowledgeGraph:
                 "excerpt": (row["raw_content"] or "")[:300],
             }
             for row in rows
+            if not self._episode_is_work(row["id"])
         ]
 
     def _community_context_for_entity(self, entity_id: str) -> str | None:
@@ -2783,9 +2898,10 @@ class KnowledgeGraph:
         raw_content: str | None = None,
         *,
         preview_limit: int | None = None,
+        source: str | None = None,
     ) -> int:
         """Record a new ingestion episode. Returns the episode ID."""
-        self._check_scope(episode_key, source_type)
+        self._check_scope(episode_key, source_type, source)
         episode_key = _graph_key(episode_key)
         source_type, raw_content = _mask_graph_text(source_type), _mask_graph_text(raw_content)
         if raw_content is not None and preview_limit is not None:
@@ -2795,16 +2911,17 @@ class KnowledgeGraph:
         try:
             # Idempotent: return existing ID if key already exists
             existing = self._conn.execute(
-                "SELECT id FROM episodes WHERE episode_key=?", (episode_key,)
+                "SELECT id, source_type, source FROM episodes WHERE episode_key=?", (episode_key,)
             ).fetchone()
             if existing:
+                self._check_scope(existing["source_type"], existing["source"])
                 self._conn.execute("COMMIT")
                 return existing["id"]
 
             cur = self._conn.execute(
-                """INSERT INTO episodes (episode_key, source_type, raw_content, ingested_at)
-                   VALUES (?,?,?,?)""",
-                (episode_key, source_type, raw_content, now),
+                """INSERT INTO episodes (episode_key, source_type, raw_content, ingested_at, source)
+                   VALUES (?,?,?,?,?)""",
+                (episode_key, source_type, raw_content, now, _mask_graph_text(source)),
             )
             ep_id = cur.lastrowid
             self._conn.execute("COMMIT")
@@ -3401,6 +3518,8 @@ def get_kb(
     All pipeline callers should use this factory, not KnowledgeGraph() directly,
     so that KB failures never crash the work briefing.
     """
+    from lib.private_overrides import WorkKnowledgePolicyError
+
     try:
         return KnowledgeGraph(
             artha_dir=artha_dir,
@@ -3408,6 +3527,8 @@ def get_kb(
             read_scope=read_scope,
             work_store=work_store,
         )
+    except WorkKnowledgePolicyError:
+        raise
     except sqlite3.DatabaseError as exc:
         _log.error("KB corrupted — returning NullKnowledgeGraph: %s", exc)
         _write_audit_log(artha_dir, f"[KB_CORRUPTED] {exc}")

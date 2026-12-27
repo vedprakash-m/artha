@@ -209,7 +209,7 @@
       "additionalProperties": true
     },
     "private_overrides": {
-      "type": "object",
+      "type": ["object", "null"],
       "description": "Local overrides; device_suppress must be set for device-governed output.",
       "properties": {
         "device_suppress": {
@@ -236,6 +236,11 @@
         "git_device": {"type": "string"},
         "personal_archive_root": {"type": "string"},
         "local_doc_roots": {"$ref": "#/$defs/privateStringList"},
+        "work_knowledge_paths": {
+          "description": "Installation-relative Work files or folders excluded from Personal knowledge. Empty means no additional Work sources.",
+          "type": ["array", "null"], "default": [],
+          "items": {"type": "string", "minLength": 1, "pattern": "^(?![\\\\/]|[A-Za-z]:)(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$))\\S(?:.*\\S)?$"}
+        },
         "whatsapp_db_path": {"type": "string"},
         "telemetry_reviewed_forks": {"$ref": "#/$defs/privateStringList"},
         "corpus_scope": {"$ref": "#/$defs/privateStringMap"},

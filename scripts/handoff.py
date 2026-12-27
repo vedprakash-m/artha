@@ -60,7 +60,7 @@ class AcceptanceEvidence:
     message: str | None = None
 
 
-def seal_final(run) -> None:
+def seal_final(run) -> str | None:
     import checkpoint
     from catchup_core.session_lock import publication_fences
 
@@ -69,29 +69,59 @@ def seal_final(run) -> None:
     root = _PROJECT_ROOT
     manifest = _manifest_path(root)
     with publication_fences(pipeline_checkpoint_path(), manifest):
-        checkpoint.require_current(run_id)
+        current_run = checkpoint.require_current(run_id)
         require_owner(run_id, allow_completed=True)
         raw, payload, _, _ = _read_manifest_bytes(manifest)
-        if _pending_run(payload) is None:
-            if payload.get("completed_run") == run_id:
-                return
-            raise ValueError("Catch-up handoff has no matching pending marker")
-        if _pending_run(payload) != run_id or payload.get("host") != host_id():
+        pending = _pending_run(payload)
+        if payload.get("host") != host_id() or pending not in (None, run_id):
             raise ValueError("Catch-up handoff belongs to another run or laptop")
-        clean = {**payload, "completed_run": run_id,
-                 "sealed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 "seal_origin": SEAL_ORIGIN_AUTOMATIC}
-        clean.pop("pending_run", None)
         selected = tuple(dict.fromkeys((*_targets(root, None), root / "state" / "health-check.md",
                                        root / "state" / "catch_up_runs.yaml")))
-        for target in (*selected, manifest):
-            if find_conflicts(target, canonical_targets=(*selected, manifest), hostnames=(host_id(),)):
-                raise ValueError(f"handoff conflict exists for {relative_name(target, root)}")
-        clean["files"] = {relative_name(path, root): _digest(path) for path in selected}
+        stamp = datetime.now(timezone.utc)
+        if pending is None:
+            if payload.get("completed_run") != run_id:
+                raise ValueError("Catch-up handoff has no matching pending marker")
+            if current_run.get("final_manifest_revision") != hashlib.sha256(raw).hexdigest():
+                return "The completed handoff does not match this run's recorded seal."
+            clean, sealed = payload, raw
+        else:
+            if conflict := _manifest_conflicts(root, selected, manifest, payload):
+                raise ValueError(conflict.message)
+            clean = {**payload, "completed_run": run_id, "sealed_at": stamp.isoformat(timespec="seconds"),
+                     "seal_origin": SEAL_ORIGIN_AUTOMATIC}
+            clean.pop("pending_run", None)
+            clean["files"] = {relative_name(path, root): _digest(path) for path in selected}
+            sealed = _json_bytes(clean)
+            checkpoint.update_run(run_id, lambda record: record.update(
+                final_manifest_revision=hashlib.sha256(sealed).hexdigest(),
+            ))
+            checkpoint.require_current(run_id)
+            _atomic_json(manifest, clean, expected_bytes=raw)
+            if manifest.read_bytes() != sealed:
+                raise RuntimeError("Catch-up handoff seal readback disagrees")
+
+        if conflict := _manifest_conflicts(root, selected, manifest, clean):
+            return conflict.message
+        if clean["files"] != {relative_name(path, root): _digest(path) for path in selected}:
+            return "State Files no longer match the completed handoff seal."
+        try:
+            acceptance_path = _acceptance_path(root)
+            prior = acceptance_path.read_bytes() if acceptance_path.exists() else None
+        except (OSError, ValueError):
+            return "Machine-local handoff acceptance could not be read."
+        acceptance = _read_acceptance(root, acceptance_path)
+        if (acceptance.status == "unreadable"
+                or (acceptance.payload or {}).get("pending_run") is not None
+                or _read_private_progress(root, acceptance_path).status != "missing"):
+            return "Existing pending or unreadable handoff evidence was preserved."
         checkpoint.require_current(run_id)
-        _atomic_json(manifest, clean, expected_bytes=raw)
-        if manifest.read_bytes() != _json_bytes(clean):
-            raise RuntimeError("Catch-up handoff seal readback disagrees")
+        try:
+            failure = _record_exact_acceptance(
+                root, manifest, sealed, clean, stamp=stamp, hostname=host_id(), expected_acceptance=prior,
+            )
+        except (OSError, RuntimeError, ValueError):
+            return "Machine-local handoff acceptance could not be recorded."
+        return failure.message if failure else None
 
 
 def mark_pending(run_id, host):
@@ -1596,6 +1626,7 @@ def _record_exact_acceptance(
     *,
     stamp: datetime,
     hostname: str | None,
+    expected_acceptance: bytes | None | object = _MANIFEST_GENERATION_UNSET,
 ) -> HandoffResult | None:
     try:
         acceptance_payload = _acceptance_payload(
@@ -1606,7 +1637,7 @@ def _record_exact_acceptance(
                 "refused",
                 "handoff manifest changed while local acceptance was being published",
             )
-        _atomic_json(_acceptance_path(root), acceptance_payload)
+        _atomic_json(_acceptance_path(root), acceptance_payload, expected_bytes=expected_acceptance)
         accepted = _read_acceptance(root)
         if (
             manifest.read_bytes() != manifest_bytes

@@ -23,7 +23,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from lib.knowledge_graph import get_kb
+from lib.knowledge_graph import NullKnowledgeGraph, get_kb
 
 # ── Domain colour palette (consistent with domain_registry.yaml) ────────────
 _DOMAIN_COLOURS: dict[str, str] = {
@@ -69,36 +69,39 @@ def build_vis_data(
     community_id: str | None = None,
 ) -> tuple[list[dict], list[dict], list[str]]:
     """Query KB and return (nodes, edges, domain_list) for vis.js."""
+    if isinstance(kg, NullKnowledgeGraph):
+        return [], [], []
 
-    # ── Entities ────────────────────────────────────────────────────────────
+    kg._conn.create_function("work_graph_source", -1, kg.is_work_source)
+    visible = (
+        "NOT work_graph_source(e.domain,e.source_type,e.source,p.source_type,p.source) "
+        "AND NOT EXISTS (SELECT 1 FROM entities sibling "
+        "WHERE sibling.source_episode_id=e.source_episode_id "
+        "AND work_graph_source(sibling.source_type,sibling.source) "
+        "AND NOT EXISTS (SELECT 1 FROM entities other WHERE other.source_episode_id=e.source_episode_id "
+        "AND NOT work_graph_source(other.source_type,other.source)))"
+    )
+    select = ("SELECT e.id, e.name, e.type AS entity_type, e.domain, e.confidence, e.lifecycle_stage "
+              "FROM entities e LEFT JOIN episodes p ON p.id=e.source_episode_id ")
     if domain:
-        entity_rows = kg._conn.execute(
-            "SELECT id, name, entity_type, domain, confidence, lifecycle_stage "
-            "FROM entities WHERE domain=?",
-            (domain,),
-        ).fetchall()
+        entity_rows = kg._conn.execute(select + f"WHERE e.domain=? AND {visible}", (domain,)).fetchall()
     elif community_id:
         entity_rows = kg._conn.execute(
-            """SELECT e.id, e.name, e.entity_type, e.domain, e.confidence, e.lifecycle_stage
-               FROM entities e
-               JOIN community_members cm ON e.id = cm.entity_id
-               WHERE cm.community_id = ?""",
+            select + f"JOIN community_members cm ON e.id=cm.entity_id WHERE cm.community_id=? AND {visible}",
             (community_id,),
         ).fetchall()
     else:
-        entity_rows = kg._conn.execute(
-            "SELECT id, name, entity_type, domain, confidence, lifecycle_stage "
-            "FROM entities"
-        ).fetchall()
+        entity_rows = kg._conn.execute(select + f"WHERE {visible}").fetchall()
 
     entity_set = {row["id"] for row in entity_rows}
 
     # Count degrees for node sizing
     degree: dict[str, int] = {row["id"]: 0 for row in entity_rows}
-    edge_rows = kg._conn.execute(
-        "SELECT from_entity, to_entity, rel_type, confidence "
-        "FROM relationships WHERE valid_to IS NULL"
-    ).fetchall()
+    edge_rows = kg._conn.execute("""
+        SELECT r.from_entity, r.to_entity, r.rel_type, r.confidence
+        FROM relationships r LEFT JOIN episodes p ON p.id=r.source_episode_id
+        WHERE r.valid_to IS NULL AND NOT work_graph_source(r.source,p.source_type,p.source)
+    """).fetchall()
     for row in edge_rows:
         if row["from_entity"] in entity_set:
             degree[row["from_entity"]] = degree.get(row["from_entity"], 0) + 1
@@ -315,7 +318,10 @@ def main() -> None:
     parser.add_argument("--community", help="Filter to a single community (e.g. community-0003)")
     args = parser.parse_args()
 
-    kg = get_kb()
+    try:
+        kg = get_kb()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     t0 = __import__("time").monotonic()
     nodes, edges, domains = build_vis_data(kg, domain=args.domain, community_id=args.community)

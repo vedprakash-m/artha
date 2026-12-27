@@ -85,7 +85,7 @@ def record_refusal(
         target_name = Path(target).absolute().as_posix()
         payload["refusals"][target_name] = {
             "host": host_id(),
-            "recorded_at": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
+            "recorded_at": (now or datetime.now(timezone.utc)).isoformat(timespec="microseconds"),
             "reason": str(reason)[:240],
         }
         _atomic(path, payload)
@@ -114,12 +114,12 @@ def has_refusals() -> bool:
     return bool(list_refusals())
 
 
-def clear_refusal(target: Path) -> None:
+def clear_refusal(target: Path, *, expected: dict[str, str] | None = None) -> None:
     with refusal_fence():
         path = refusal_path()
         payload = _read(path)
         key = Path(target).absolute().as_posix()
-        if key in payload["refusals"]:
+        if key in payload["refusals"] and (expected is None or payload["refusals"][key] == expected):
             del payload["refusals"][key]
             if payload["refusals"]:
                 _atomic(path, payload)

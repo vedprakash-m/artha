@@ -155,7 +155,7 @@ def _load_hash_cache() -> dict[str, str]:
         return {}
 
 
-def _save_hash_cache(cache: dict[str, str]) -> None:
+def _save_hash_cache(cache: dict[str, str], *, strict: bool = False) -> None:
     """Persist hash cache atomically."""
     try:
         _HASH_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -163,12 +163,51 @@ def _save_hash_cache(cache: dict[str, str]) -> None:
         tmp.write_text(json.dumps(cache, indent=2), encoding="utf-8")
         tmp.replace(_HASH_CACHE_PATH)
     except OSError as exc:
+        if strict:
+            raise RuntimeError("Could not invalidate the Personal knowledge hash cache") from exc
         _log.warning("Could not save hash cache: %s", exc)
 
 
 def _file_sha256(path: Path) -> str:
     """Return hex SHA-256 of *path*."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def invalidate_personal_hash_cache(sources: set[str], root: Path) -> None:
+    """Remove incremental entries for sources actually changed by graph cleanup."""
+    if not sources:
+        return
+    from lib.private_overrides import WorkKnowledgePaths
+
+    try:
+        cache = json.loads(_HASH_CACHE_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (UnicodeError, json.JSONDecodeError):
+        return  # An unreadable hash has no usable cache entries.
+    if not isinstance(cache, dict):
+        return
+    exact = set()
+    bare = set()
+    for source in sources:
+        path = WorkKnowledgePaths.source_path(source)
+        if path is None:
+            continue
+        if len(path.parts) == 1 and not path.is_absolute():
+            bare.add(WorkKnowledgePaths._path_key(path)[0])
+        else:
+            exact.add(WorkKnowledgePaths._path_key((root / path).resolve()))
+
+    def changed(key: str) -> bool:
+        if not key.startswith("personal-v1:"):
+            return False
+        path = Path(key.removeprefix("personal-v1:"))
+        parts = WorkKnowledgePaths._path_key(path.resolve())
+        return bool(parts and (parts in exact or parts[-1] in bare))
+
+    remaining = {key: digest for key, digest in cache.items() if not changed(key)}
+    if remaining != cache:
+        _save_hash_cache(remaining, strict=True)
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +223,7 @@ def _negative_sync(kg: "KnowledgeGraph", seen_ids: set[str]) -> int:  # noqa: F8
     """
     try:
         all_rows = kg._conn.execute(
-            "SELECT id FROM entities"
+            "SELECT id, source, source_type, source_episode_id FROM entities"
             " WHERE (source_type IN ('kb_file', 'state_md') OR source_type IS NULL)"
             " AND (lifecycle_stage NOT IN ('cancelled', 'archived', 'superseded')"
             "      OR lifecycle_stage IS NULL)"
@@ -197,6 +236,14 @@ def _negative_sync(kg: "KnowledgeGraph", seen_ids: set[str]) -> int:  # noqa: F8
     archived = 0
     for row in all_rows:
         eid = row["id"]
+        if kg.is_work_source(row["source_type"], row["source"]):
+            continue
+        if row["source_episode_id"] is not None:
+            episode = kg._conn.execute(
+                "SELECT source, source_type FROM episodes WHERE id=?", (row["source_episode_id"],)
+            ).fetchone()
+            if episode is not None and kg.is_work_source(*episode):
+                continue
         if eid not in seen_ids:
             try:
                 kg._conn.execute(
@@ -1507,36 +1554,41 @@ def bootstrap(
     dry_run: bool = False,
     verbose: bool = False,
     force: bool = False,
+    work: bool = False,
 ) -> dict:
     """Run KB bootstrap from knowledge/ markdown files.
 
     Returns summary stats dict.
     """
-    base     = artha_dir or _ARTHA
+    from lib.private_overrides import WorkKnowledgePaths
+
+    base     = (artha_dir or _ARTHA).resolve()
     kb_dir   = base / "knowledge" if artha_dir else _KNOWLEDGE_DIR
-    work_roots = [
-        base / "state" / "work", kb_dir / "work-scrape",
-        *(base / "state" / "connectors" / name for name in ("sharepoint_notes", "ado_notes", "meeting_notes")),
-    ]
-    work_paths = {root.resolve() for root in work_roots}
-    work_paths.update(root.absolute() for root in work_roots)
+    policy = WorkKnowledgePaths(base)
+    extensions = {".md"}
+    if work:
+        from local_docs_kb_sync import _ALLOWED_EXTS
+
+        extensions.update(_ALLOWED_EXTS)
 
     if files is None:
         # Collect all markdown files across all v2.0 scan paths (§4.13 stub contract)
-        scan_dirs = [
+        scan_dirs = policy.configured if work else [
             kb_dir,
             base / "state" / "connectors" / "inbox_notes",
         ]
         _seen_paths: set[Path] = set()
         files = []
         for d in scan_dirs:
-            if not d.is_symlink() and not any(d.resolve().is_relative_to(root) for root in work_paths) and d.is_dir():
-                for p in sorted(d.glob("*.md")):
+            if work and d.is_file():
+                files.append(d)
+            elif not d.is_symlink() and (work or not policy.contains(d)) and d.is_dir():
+                for p in sorted(d.rglob("*") if work else d.glob("*.md")):
                     if p not in _seen_paths:
                         _seen_paths.add(p)
                         files.append(p)
     else:
-        files = list(files)
+        files = [path if path.is_absolute() else base / path for path in files]
 
     if verbose:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -1546,10 +1598,10 @@ def bootstrap(
         _log.info("DRY RUN — no writes to KB")
         kg = None  # type: ignore[assignment]
     else:
-        kg = KnowledgeGraph(artha_dir=base)
+        kg = KnowledgeGraph(artha_dir=base, work_store=work)
 
     # Load SHA-256 hash cache (skip unchanged files unless --force)
-    hash_cache: dict[str, str] = {} if (dry_run or force) else _load_hash_cache()
+    hash_cache: dict[str, str] = {} if (dry_run or force or work) else _load_hash_cache()
     new_cache = {key: value for key, value in hash_cache.items() if key.startswith("personal-v1:")}
 
     stats = {
@@ -1565,15 +1617,15 @@ def bootstrap(
 
     for md_file in files:
         resolved = md_file.resolve()
-        if md_file.is_symlink() or any(resolved.is_relative_to(root) for root in work_paths):
+        if md_file.is_symlink() or policy.contains(md_file) != work:
             stats["files_skipped"] += 1
             continue
-        if not md_file.is_file() or md_file.suffix.lower() != ".md":
+        if md_file.suffix.lower() not in extensions or not md_file.is_file():
             continue
 
         # Incremental skip: unchanged files (unless --force)
         abs_key = f"personal-v1:{resolved}"
-        if not force:
+        if not force and not work:
             try:
                 current_hash = _file_sha256(md_file)
                 if hash_cache.get(abs_key) == current_hash:
@@ -1587,21 +1639,48 @@ def bootstrap(
 
         domain      = _infer_domain(md_file.stem)
         source_type = _determine_source_type(md_file, base)
-        now_iso     = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        episode_key = f"personal-kb-bootstrap-{md_file.stem}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        path_key = hashlib.sha256(str(resolved).encode()).hexdigest()[:24]
+        episode_key = f"kb-source-{path_key}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        source = str(resolved.relative_to(base)) if resolved.is_relative_to(base) else str(resolved)
 
         _log.info("Processing: %s (domain=%s, source_type=%s)", md_file.name, domain, source_type)
 
         try:
-            extractor = FileExtractor(md_file, domain, episode_key)
+            if md_file.suffix.lower() == ".md":
+                content = md_file.read_text(encoding="utf-8", errors="replace")
+                extractor = FileExtractor(md_file, domain, episode_key)
+            else:
+                from lib.document_extractor import DocumentExtractor
+                from local_docs_kb_sync import _extract_text_from_path
+
+                content = _extract_text_from_path(md_file)
+                if not content.strip():
+                    raise ValueError("No text could be extracted from the configured Work source")
+                extractor = DocumentExtractor.from_text(content, source_ref=source, domain=domain,
+                                                        episode_key=episode_key)
             extractor.run()
+            entities = {entity["id"]: entity for entity in extractor.entities}
+            named_extractor = {
+                "tool-system-inventory.md": ToolExtractor, "meeting-atlas.md": MeetingExtractor,
+            }.get(md_file.name)
+            if named_extractor is not None:
+                specialized = named_extractor(md_file)
+                specialized.run()
+                for row in specialized.rows:
+                    entity = {key: row[key] for key in ("id", "name", "type", "domain")}
+                    if not work and entity["domain"] == "work":
+                        entity["domain"] = domain
+                    entity["summary"] = " | ".join(row[key] for key in ("purpose", "notes", "cadence", "day_time")
+                                                     if row.get(key))
+                    entity["confidence"] = 0.90
+                    entities[entity["id"]] = entity
 
             if dry_run:
                 if verbose:
-                    print(f"[DRY-RUN] {md_file.name}: {len(extractor.entities)} entities,"
+                    print(f"[DRY-RUN] {md_file.name}: {len(entities)} entities,"
                           f" {len(extractor.relationships)} rels")
                 stats["files_processed"] += 1
-                stats["entities_upserted"]   += len(extractor.entities)
+                stats["entities_upserted"]   += len(entities)
                 stats["relationships_added"] += len(extractor.relationships)
                 continue
 
@@ -1609,17 +1688,18 @@ def bootstrap(
             ep_id = kg.add_episode(
                 episode_key=episode_key,
                 source_type="kb_file",
-                raw_content=md_file.read_text(encoding="utf-8", errors="replace"),
+                raw_content=content,
                 preview_limit=2000,
+                source=source,
             )
             stats["episodes_created"] += 1
 
             # Upsert entities
-            for entity in extractor.entities:
+            for entity in entities.values():
                 entity.setdefault("source_type", source_type)
                 entity_id = kg.upsert_entity(
                     entity,
-                    source=f"kb_file:{md_file.name}",
+                    source=source,
                     confidence=float(entity.get("confidence", 0.75)),
                     source_episode_id=ep_id,
                 )
@@ -1634,7 +1714,7 @@ def bootstrap(
                         to_id=rel["to_entity"],
                         rel_type=rel["rel_type"],
                         confidence=rel.get("confidence", 0.60),
-                        source=rel.get("source", f"kb_file:{md_file.name}"),
+                        source=source,
                         source_episode_id=ep_id,
                     )
                     stats["relationships_added"] += 1
@@ -1653,7 +1733,7 @@ def bootstrap(
 
     if not dry_run and kg is not None:
         # Negative sync: archive ghost entities (only during --force)
-        if force:
+        if force and not work:
             try:
                 archived = _negative_sync(kg, seen_entity_ids)
                 stats["entities_archived"] = archived
@@ -1673,7 +1753,7 @@ def bootstrap(
         kg.close()
 
     # Persist updated hash cache
-    if not dry_run and new_cache != hash_cache:
+    if not dry_run and not work and new_cache != hash_cache:
         _save_hash_cache(new_cache)
 
     return stats
@@ -1709,7 +1789,7 @@ def bootstrap_structured(
     verbose: bool = False,
     incremental: bool = False,
 ) -> dict:
-    """Run Phase-1 structured extractors across all work/knowledge sources.
+    """Run structured extractors against Work State Files.
 
     Unlike the heuristic ``bootstrap()``, this uses purpose-built extractors
     that understand exact file formats and produce high-confidence entities.
@@ -1718,7 +1798,6 @@ def bootstrap_structured(
     """
     base = artha_dir or _ARTHA
     state_work = base / "state" / "work"
-    knowledge = base / "knowledge"
 
     if verbose:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -1912,28 +1991,6 @@ def bootstrap_structured(
     else:
         stats["extractors_failed"] += 1
 
-    # 9. Tools
-    tool_ext = ToolExtractor(knowledge / "tool-system-inventory.md")
-    stats["extractors_run"] += 1
-    if _safe_run(tool_ext, "ToolExtractor", verbose):
-        stats["extractors_ok"] += 1
-        _ingest_rows("tools", tool_ext.rows)
-        if verbose:
-            print(f"  ToolExtractor: {len(tool_ext.rows)} tools")
-    else:
-        stats["extractors_failed"] += 1
-
-    # 10. Meetings
-    mtg_ext = MeetingExtractor(knowledge / "meeting-atlas.md")
-    stats["extractors_run"] += 1
-    if _safe_run(mtg_ext, "MeetingExtractor", verbose):
-        stats["extractors_ok"] += 1
-        _ingest_rows("meetings", mtg_ext.rows)
-        if verbose:
-            print(f"  MeetingExtractor: {len(mtg_ext.rows)} meetings")
-    else:
-        stats["extractors_failed"] += 1
-
     # 11. Deep Dives
     dd_ext = DeepDiveExtractor(state_work / "work-area-deep-dives.md")
     stats["extractors_run"] += 1
@@ -1977,13 +2034,6 @@ def bootstrap_structured(
             print(f"  ProgramBrainExtractor: {len(pb_ext.rows)} phases")
     else:
         stats["extractors_failed"] += 1
-
-    # 15. Scope is already extractor #7 above — the 15th "slot" is the
-    # KustoCatalog which is derived from GoldenQueries (extractor #2).
-    # All 15 extractors accounted for: GQ, KustoCatalog, People, Decisions,
-    # Accomplishments, Projects, Scope, Products, Tools, Meetings,
-    # DeepDives, Milestones, ProgramStructure, ProgramBrain + the 15th
-    # is the combined GQ+KustoCatalog pair counting as two.
 
     # Record last structured run timestamp
     if kg is not None:
@@ -2070,12 +2120,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--structured", action="store_true",
-        help="Run Phase-1 structured extractors (high-confidence, format-aware)",
+        help="Compatibility flag for Personal indexing; use --work for Work extractors",
     )
     p.add_argument(
         "--incremental", action="store_true",
-        help="Skip structured run if recently completed (< 1 hour)",
+        help="Index changed files only (default for Personal indexing)",
     )
+    p.add_argument("--work", action="store_true", help="Index configured Work documents and Work State into the Work graph")
     p.add_argument("--clean-personal-graph", action="store_true", help="Preview cleanup of the existing Personal graph")
     p.add_argument("--apply", action="store_true", help="Apply Personal graph cleanup")
     return p
@@ -2086,37 +2137,23 @@ def main() -> None:
     args = p.parse_args()
 
     artha_dir = Path(args.artha_dir) if args.artha_dir else None
+    if args.work and (args.status or args.clean_personal_graph or args.file or args.structured):
+        p.error("--work cannot be combined with Personal graph modes or --file")
     if args.apply and not args.clean_personal_graph or args.apply and args.dry_run:
         p.error("--apply requires --clean-personal-graph without --dry-run")
+    from lib.private_overrides import WorkKnowledgePaths
+    try:
+        WorkKnowledgePaths(artha_dir or _ARTHA)
+    except ValueError as exc:
+        p.error(str(exc))
     if args.clean_personal_graph:
-        result = clean_personal_graph(KnowledgeGraph._resolve_db_path(artha_dir or _ARTHA), apply=args.apply)
+        base = artha_dir or _ARTHA
+        result = clean_personal_graph(KnowledgeGraph._resolve_db_path(base), apply=args.apply, artha_dir=base)
         print(json.dumps(result, sort_keys=True))
         return
 
     if args.status:
         show_status(artha_dir=artha_dir)
-        return
-
-    if args.structured:
-        stats = bootstrap_structured(
-            artha_dir=artha_dir,
-            dry_run=args.dry_run,
-            verbose=args.verbose,
-            incremental=args.incremental,
-        )
-        if stats.get("skipped"):
-            print(f"Structured bootstrap skipped: {stats.get('reason', 'unknown')}")
-            return
-        print(f"\nStructured bootstrap {'DRY-RUN ' if args.dry_run else ''}complete:")
-        for k, v in stats.items():
-            if k == "errors":
-                continue
-            print(f"  {k}: {v}")
-        if stats.get("errors"):
-            print(f"\n  Errors ({len(stats['errors'])}):")
-            for e in stats["errors"][:20]:
-                print(f"    - {e}")
-            sys.exit(1)
         return
 
     files: list[Path] | None = None
@@ -2129,10 +2166,15 @@ def main() -> None:
         dry_run=args.dry_run,
         verbose=args.verbose,
         force=args.force,
+        work=args.work,
     )
+    if args.work:
+        structured = bootstrap_structured(artha_dir=artha_dir, dry_run=args.dry_run, verbose=args.verbose)
+        stats.update({key: value for key, value in structured.items() if key != "errors"})
+        stats["errors"].extend(structured["errors"])
 
     # Print summary
-    print(f"\nBootstrap {'DRY-RUN ' if args.dry_run else ''}complete:")
+    print(f"\n{'Work' if args.work else 'Personal'} bootstrap {'DRY-RUN ' if args.dry_run else ''}results:")
     for k, v in stats.items():
         if k == "errors":
             continue
@@ -2141,6 +2183,7 @@ def main() -> None:
         print(f"\n  Errors ({len(stats['errors'])}):")
         for e in stats["errors"]:
             print(f"    - {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

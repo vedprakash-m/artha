@@ -84,16 +84,18 @@ def test_publication_order_refuses_old_identity_even_when_its_clock_is_newer(tmp
 
 def test_pending_handoff_marker_has_owner_and_is_sealed_last(tmp_path, monkeypatch):
     import checkpoint
-    monkeypatch.setattr(checkpoint, "require_current", lambda run_id: None)
-    monkeypatch.setattr(checkpoint, "current_run", lambda: {"run_id": "20261222-0805-abcd", "host": "synthetic-host"})
+    run = {**_run(), "started_utc": "2026-12-22T16:00:00Z", "timezone": "UTC",
+           "start_digests": {}, "start_refs": {}, "writes": {}, "connectors": {}, "warnings": []}
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path / "local"))
     monkeypatch.setattr(handoff, "_PROJECT_ROOT", tmp_path, raising=False)
     monkeypatch.setattr(handoff, "host_id", lambda: "synthetic-host")
+    checkpoint.open_run(run)
     handoff.seal(tmp_path, owner_confirmed_sync=True, targets=[])
     handoff.mark_pending("20261222-0805-abcd", "synthetic-host")
     assert handoff.pending_owner() == {"run_id": "20261222-0805-abcd", "host": "synthetic-host"}
-    handoff.seal_final(_run())
+    assert handoff.seal_final(run) is None
     assert handoff.pending_owner() is None
-    handoff.seal_final(_run())
+    assert handoff.seal_final(run) is None
     assert handoff.pending_owner() is None
 
 

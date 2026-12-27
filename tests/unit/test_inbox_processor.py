@@ -156,6 +156,26 @@ class TestPIIRejection:
 # ---------------------------------------------------------------------------
 
 class TestDomainRouting:
+    def test_personal_inbox_holds_configured_source_without_reading_it(self, tmp_path, monkeypatch):
+        path = tmp_path / "inbox" / "note.md"
+        path.parent.mkdir()
+        path.write_text("SYNTHETIC_PRIVATE_INBOX_NOTE", encoding="utf-8")
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "user_profile.yaml").write_text(
+            "private_overrides: {work_knowledge_paths: [inbox/note.md]}\n", encoding="utf-8")
+        read_bytes = Path.read_bytes
+
+        def guarded(target):
+            if target == path:
+                pytest.fail("Personal inbox read Work bytes")
+            return read_bytes(target)
+
+        monkeypatch.setattr(Path, "read_bytes", guarded)
+        stats = ip.InboxProcessor(tmp_path, None, dry_run=True).process_all()
+        assert stats["held_work"] == 1 and stats["processed"] == stats["failed"] == 0
+        assert path.exists()
+
     def test_personal_inbox_holds_work_without_reading_it(self, tmp_path, monkeypatch):
         path = tmp_path / "inbox" / "work" / "note.md"
         path.parent.mkdir(parents=True)

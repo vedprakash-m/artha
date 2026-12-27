@@ -289,6 +289,7 @@ private_overrides:
   git_device: "" # Computer approved to run Git for this checkout.
   personal_archive_root: "" # Personal archive folder; a relative path starts at the checkout.
   local_doc_roots: [] # Folders to scan for local documents.
+  work_knowledge_paths: [] # Installation-relative Work files or folders; unlisted knowledge stays Personal.
   whatsapp_db_path: "" # Local WhatsApp database path, when explicitly configured.
   telemetry_reviewed_forks: [] # Previously reviewed telemetry history hashes.
   corpus_scope: {} # Scope of records permitted in the review corpus.

@@ -211,7 +211,10 @@ class InboxProcessor:
     """
 
     def __init__(self, artha_dir: Path, kg: object, *, dry_run: bool = False) -> None:
+        from lib.private_overrides import WorkKnowledgePaths
+
         self._artha_dir = Path(artha_dir)
+        self._work_paths = WorkKnowledgePaths(self._artha_dir)
         self._inbox_dir = self._artha_dir / "inbox"
         self._kg = kg
         self._dry_run = dry_run
@@ -281,7 +284,7 @@ class InboxProcessor:
         domain = _route_domain(file_path)
         resolved = file_path.resolve()
         if (domain == "work" or _route_domain(resolved) == "work"
-                or resolved.is_relative_to((self._artha_dir / "state" / "work").resolve())):
+                or self._work_paths.contains(file_path)):
             self._stats["held_work"] += 1
             _log.warning("Work input left out of the Personal inbox graph")
             return False
@@ -351,6 +354,7 @@ class InboxProcessor:
             episode_key,
             "inbox",
             raw_content=content_text,
+            source=str(resolved),
         )
 
         from lib.document_extractor import DocumentExtractor, write_markdown_stub

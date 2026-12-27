@@ -115,8 +115,8 @@ def test_finish_retries_same_run_after_device_policy_is_restored(workspace, monk
 
     root, profile = workspace
     from lib.light_mode import host_id
-    catchup._local().mkdir(parents=True, exist_ok=True)
-    (catchup._local() / "mychronicles_enrollment.json").write_text(
+    from lib.local_paths import local_dir
+    (local_dir() / "mychronicles_enrollment.json").write_text(
         json.dumps({"enabled": True, "host": host_id()}), encoding="utf-8",
     )
     (root / "scripts/mychronicles.py").write_text(

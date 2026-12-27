@@ -27,6 +27,18 @@ for _p in [str(_ARTHA_ROOT), str(_SCRIPTS_DIR)]:
 import preflight as pf
 
 
+def test_health_names_malformed_work_knowledge_paths(tmp_path):
+    from preflight.passive_checks import check_private_settings
+
+    config = tmp_path / "config"
+    config.mkdir()
+    profile = config / "user_profile.yaml"
+    profile.write_text("private_overrides: {work_knowledge_paths: false}\n", encoding="utf-8")
+    checks = check_private_settings(tmp_path)
+    assert any(not check.passed and "private_overrides.work_knowledge_paths" in check.message for check in checks)
+    profile.write_text("private_overrides: {work_knowledge_paths: null}\n", encoding="utf-8")
+    assert not any("work_knowledge_paths" in check.message for check in check_private_settings(tmp_path))
+
 def test_preflight_help_runs_with_legacy_windows_encoding(tmp_path):
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "cp1252"

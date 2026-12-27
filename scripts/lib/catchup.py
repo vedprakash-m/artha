@@ -490,6 +490,38 @@ def _note_revision(run_id: str, target: str, result: dict[str, Any]) -> dict[str
     return result
 
 
+def _prior_refusal(path: Path) -> dict[str, str] | None:
+    from lib.light_mode import host_id
+    from lib.write_refusals import HOLD_REASON, list_refusals
+
+    row = list_refusals().get(path.absolute().as_posix())
+    if row and row.get("host") == host_id() and not row.get("reason", "").startswith(HOLD_REASON):
+        return row
+    return None
+
+
+def _clear_saved_refusals(run: dict) -> None:
+    from lib.state_writer import read_versioned
+    from lib.write_refusals import clear_refusal
+
+    for target, entry in run["writes"].items():
+        prior = entry.get("prior_refusal")
+        if entry.get("result") != "saved" or not prior or not entry.get("revision"):
+            continue
+        path = _target(target)
+        if path.suffix == ".age":
+            from foundation import get_age_vault
+            exists, revision = get_age_vault(state_dir=path.parent).revision_for(path.name.removesuffix(".md.age"))
+            if not exists:
+                continue
+        elif path.is_file():
+            revision = read_versioned(path)[1].revision
+        else:
+            continue
+        if revision == entry["revision"]:
+            clear_refusal(path, expected=prior)
+
+
 def start(*, take_over: bool = False) -> dict[str, Any]:
     import checkpoint
     import handoff
@@ -555,6 +587,8 @@ def start(*, take_over: bool = False) -> dict[str, Any]:
                 previous = {"outcome": "settled", "message": "A newer Catch-up replaced this one; the old local run was dropped."}
             else:
                 previous = settle(run_id=prior["run_id"])
+            if previous.get("handoff_warning"):
+                warnings.append(previous["handoff_warning"])
             if previous.get("outcome") in {"read_only", "unprotected", "refused", "error"}:
                 if previous.get("outcome") != "read_only":
                     previous = {"outcome": "read_only", "reason": previous.get("reason") or "previous Catch-up could not settle"}
@@ -732,7 +766,7 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
                                             result="unchanged", revision=revision)
                     return {"outcome": "unchanged", "revision": revision[:_SHORT]}
                 checkpoint.record_write(run_id, target, intent_sha=_sha(text.encode()), before_sha=before,
-                                        result="intent")
+                                        result="intent", prior_refusal=_prior_refusal(path))
                 vault.write(name, text, expected_revision=revision, run_id=run_id, fences_held=True)
                 after = vault.revision_for(name)[1]
                 checkpoint.record_write(run_id, target, result="saved", revision=after)
@@ -750,6 +784,7 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
             written = checkpoint.record_write(
                 run_id, target, intent_sha=_sha(text.encode()),
                 before_sha="" if original is None else _sha(original), result="intent",
+                prior_refusal=_prior_refusal(path),
             )
             if not isinstance(written, dict) or written.get("writes", {}).get(target, {}).get("result") != "intent":
                 raise RuntimeError("Catch-up write intent was not recorded")
@@ -887,12 +922,22 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
             text = briefing_archive.entry_text(_root() / archive["path"], run_id, archive.get("sha"))
             if text is None:
                 return {"outcome": "refused", "reason": "Catch-up archive proof is unavailable"}
-            handoff.seal_final(run)
+            acceptance_warning = handoff.seal_final(run)
             if handoff.pending_owner() is not None:
                 raise RuntimeError("Catch-up handoff was not sealed")
+            response = {"outcome": "completed", "text": text, "warnings": warnings}
+            if acceptance_warning:
+                warning = f"Briefing saved, but handoff acceptance is unverified. {acceptance_warning}"
+                warnings.append(warning)
+                response["handoff_warning"] = warning
+            else:
+                try:
+                    _clear_saved_refusals(checkpoint.require_current(run_id))
+                except (OSError, RuntimeError, ValueError):
+                    warnings.append("Briefing saved, but prior State File write refusals could not be cleared.")
             checkpoint.close_run(run_id)
             _delete_run(run_id)
-            return {"outcome": "completed", "text": text, "warnings": warnings}
+            return response
     except checkpoint.PipelineCheckpointConflict as exc:
         return {"outcome": "refused", "reason": str(exc)}
     except (ValueError, UnicodeError) as exc:

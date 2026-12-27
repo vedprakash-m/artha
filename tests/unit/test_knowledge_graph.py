@@ -727,6 +727,219 @@ class TestEpisodes:
             assert graph.get_stats()["episodes"] == 0
         assert b"SYNTHETIC_WORK_MARKER" not in personal.read_bytes()
 
+    @pytest.mark.parametrize("configured", ["[knowledge]", "[knowledge/record.md]"])
+    def test_configured_sources_are_excluded_before_read_and_write(self, tmp_path, monkeypatch, configured):
+        import kb_bootstrap
+        from lib.response_verifier import _load_kb_text
+
+        config = tmp_path / "config"
+        config.mkdir()
+        profile = config / "user_profile.yaml"
+        profile.write_text(f"private_overrides: {{work_knowledge_paths: {configured}}}\n", encoding="utf-8")
+        private = tmp_path / "knowledge" / "record.md"
+        private.parent.mkdir()
+        private.write_text("# Marker\n\nSYNTHETIC_SEPARATE_MARKER\n", encoding="utf-8")
+        db = tmp_path / "personal.sqlite"
+        monkeypatch.setenv("ARTHA_KB_PATH", str(db))
+        original = Path.read_text
+
+        def guarded(path, *args, **kwargs):
+            if path == private:
+                pytest.fail("Personal route read a Work source")
+            return original(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_text", guarded)
+            for files in (None, [private]):
+                assert kb_bootstrap.bootstrap(artha_dir=tmp_path, files=files, dry_run=True)["files_processed"] == 0
+            assert _load_kb_text(private.parent) == ""
+        with closing(KnowledgeGraph(artha_dir=tmp_path)) as graph:
+            with pytest.raises(ValueError, match="Work content"):
+                graph.add_episode("fixture", "kb_file", "SYNTHETIC_SEPARATE_MARKER", source=private.as_uri())
+            assert graph.get_stats()["episodes"] == 0
+        assert b"SYNTHETIC_SEPARATE_MARKER" not in db.read_bytes()
+
+    def test_legacy_work_sources_hidden_from_visualization_and_proven_for_cleanup(self, tmp_path):
+        import kb_bootstrap
+        from kg_visualize import build_vis_data
+        from lib.knowledge_graph import clean_personal_graph
+
+        db = tmp_path / "personal.sqlite"
+        config = tmp_path / "config"
+        config.mkdir()
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        private = knowledge / "record.md"
+        private.touch()
+        marker = b"SYNTHETIC_LEGACY_WORK_RECORD"
+        with closing(KnowledgeGraph(artha_dir=tmp_path, db_path=db)) as graph:
+            legacy = graph.add_episode("kb-bootstrap-legacy", "kb_file", marker.decode())
+            graph.upsert_entity({"id": "private-legacy", "name": marker.decode(), "type": "concept",
+                                 "source_type": "kb_file"}, source="kb_file:record.md", source_episode_id=legacy)
+            graph.add_episode("orphan", "kb_file", marker.decode(), source=private.as_uri())
+            graph.upsert_entity({"id": "personal", "name": "Personal Concept", "type": "concept",
+                                 "source_type": "kb_file"}, source="knowledge/personal.md")
+        assert marker in db.read_bytes()
+        (config / "user_profile.yaml").write_text(
+            "private_overrides: {work_knowledge_paths: [knowledge/record.md]}\n", encoding="utf-8")
+        with closing(KnowledgeGraph(artha_dir=tmp_path, db_path=db)) as graph:
+            nodes, _, _ = build_vis_data(graph)
+            assert [node["id"] for node in nodes] == ["personal"]
+            assert graph.get_entity("private-legacy") is None
+            assert not graph.search("SYNTHETIC_LEGACY_WORK_RECORD")
+            assert not graph.recent_episodes()
+            assert kb_bootstrap._negative_sync(graph, {"personal"}) == 0
+        assert clean_personal_graph(db, artha_dir=tmp_path)["episodes_removed"] == 2
+        assert clean_personal_graph(db, artha_dir=tmp_path, apply=True)["episodes_removed"] == 2
+        with closing(KnowledgeGraph(artha_dir=tmp_path, db_path=db)) as graph:
+            assert graph.get_stats()["entities"] == 1
+        assert marker not in db.read_bytes()
+
+    @pytest.mark.parametrize("value", ["false", "knowledge", "[../knowledge]", "[/knowledge]", "[null]"])
+    def test_malformed_knowledge_policy_refuses_even_dry_run(self, tmp_path, value):
+        import kb_bootstrap
+        from lib.knowledge_graph import get_kb
+
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "user_profile.yaml").write_text(
+            f"private_overrides: {{work_knowledge_paths: {value}}}\n", encoding="utf-8")
+        db = tmp_path / "personal.sqlite"
+        for run in (lambda: get_kb(artha_dir=tmp_path, db_path=db),
+                    lambda: kb_bootstrap.bootstrap(artha_dir=tmp_path, dry_run=True)):
+            with pytest.raises(ValueError, match="work_knowledge_paths"):
+                run()
+        assert not db.exists()
+
+    def test_personal_sync_refuses_bad_policy_before_dispatch(self, tmp_path, monkeypatch, capsys):
+        import artha
+
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "user_profile.yaml").write_text(
+            "private_overrides: {work_knowledge_paths: false}\n", encoding="utf-8")
+        monkeypatch.setattr(artha, "_ROOT", tmp_path)
+        monkeypatch.setattr(artha, "_run", lambda *_: pytest.fail("sync dispatched with malformed policy"))
+        assert artha.do_sync() == 1
+        assert "work_knowledge_paths" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("text", ["", "private_overrides:\n", "private_overrides:\n  work_knowledge_paths:\n"])
+    def test_blank_knowledge_policy_is_empty(self, tmp_path, text):
+        from lib.private_overrides import WorkKnowledgePaths
+
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "user_profile.yaml").write_text(text, encoding="utf-8")
+        assert WorkKnowledgePaths(tmp_path).configured == ()
+
+    def test_bare_legacy_sources_are_proven_and_cleanup_invalidates_only_changed_cache(self, tmp_path, monkeypatch):
+        import json
+        import kb_bootstrap
+        from lib.knowledge_graph import clean_personal_graph
+
+        knowledge = tmp_path / "knowledge"
+        nested = knowledge / "nested"
+        nested.mkdir(parents=True)
+        top, work, masked, unchanged = (knowledge / "top.md", nested / "note.md",
+                                        knowledge / "masked.md", knowledge / "unchanged.md")
+        for path in (top, work, masked, unchanged):
+            path.touch()
+        config = tmp_path / "config"
+        config.mkdir()
+        db = tmp_path / "personal.sqlite"
+        cache = tmp_path / "cache.json"
+        monkeypatch.setattr(kb_bootstrap, "_HASH_CACHE_PATH", cache)
+        keys = {path: f"personal-v1:{path.resolve()}" for path in (top, work, masked, unchanged)}
+        data = {key: "digest" for key in keys.values()}
+        cache.write_text(json.dumps(data), encoding="utf-8")
+        with closing(KnowledgeGraph(artha_dir=tmp_path, db_path=db)) as graph:
+            for path in (top, work, masked, unchanged):
+                graph.upsert_entity({"id": path.stem, "name": path.stem, "type": "concept"}, source=path.name)
+            graph._conn.execute("UPDATE entities SET detail=? WHERE id='masked'", ("SSN: " + "123-45-6789",))
+            graph._conn.commit()
+        (config / "user_profile.yaml").write_text(
+            "private_overrides: {work_knowledge_paths: [knowledge/top.md, knowledge/nested]}\n", encoding="utf-8")
+        with closing(KnowledgeGraph(artha_dir=tmp_path, db_path=db)) as graph:
+            with pytest.raises(ValueError, match="Work content"):
+                graph.add_episode("top-record", "kb_file", source=top.name)
+        clean_personal_graph(db, artha_dir=tmp_path)
+        assert json.loads(cache.read_text(encoding="utf-8")) == data
+        result = clean_personal_graph(db, artha_dir=tmp_path, apply=True)
+        assert result["rows_masked"] == 1
+        with closing(KnowledgeGraph(artha_dir=tmp_path, db_path=db)) as graph:
+            details = dict(graph._conn.execute("SELECT id,detail FROM entities"))
+            assert set(details) == {"masked", "unchanged"}
+            assert "[PII-FILTERED-" in details["masked"]
+        assert json.loads(cache.read_text(encoding="utf-8")) == {keys[unchanged]: "digest"}
+
+    def test_explicit_work_indexing_keeps_markdown_and_work_extracts_out_of_personal(self, tmp_path, monkeypatch):
+        import kb_bootstrap
+
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "user_profile.yaml").write_text(
+            "private_overrides: {work_knowledge_paths: [knowledge/selected]}\n", encoding="utf-8")
+        folder = tmp_path / "knowledge" / "selected" / "nested"
+        folder.mkdir(parents=True)
+        folder.joinpath("record.md").write_text("# Work\n\nSYNTHETIC_WORK_CORPUS\n", encoding="utf-8")
+        folder.joinpath("second.txt").write_text("SYNTHETIC_WORK_TEXT_DOCUMENT\n", encoding="utf-8")
+        (tmp_path / "knowledge" / "personal.md").write_text("# Personal\n\nSYNTHETIC_PERSONAL_CORPUS\n",
+                                                          encoding="utf-8")
+        state = tmp_path / "state" / "work"
+        state.mkdir(parents=True)
+        (state / "work-people.md").write_text("# People\n```\nSynthetic Role\n```\n", encoding="utf-8")
+        personal = tmp_path / "personal.sqlite"
+        monkeypatch.setenv("ARTHA_KB_PATH", str(personal))
+        monkeypatch.setattr(kb_bootstrap, "_load_hash_cache", dict)
+        monkeypatch.setattr(kb_bootstrap, "_save_hash_cache", lambda _: None)
+        monkeypatch.setattr(kb_bootstrap.sys, "argv", ["kb_bootstrap.py", "--artha-dir", str(tmp_path), "--structured"])
+        kb_bootstrap.main()
+        work = KnowledgeGraph._work_db_path(personal)
+        assert not work.exists()
+        assert b"SYNTHETIC_PERSONAL_CORPUS" in personal.read_bytes()
+        before = personal.read_bytes()
+        monkeypatch.setattr(kb_bootstrap.sys, "argv", ["kb_bootstrap.py", "--artha-dir", str(tmp_path), "--work"])
+        kb_bootstrap.main()
+        assert personal.read_bytes() == before
+        assert b"SYNTHETIC_WORK_CORPUS" not in before
+        assert b"SYNTHETIC_WORK_CORPUS" in work.read_bytes()
+        assert b"SYNTHETIC_WORK_TEXT_DOCUMENT" in work.read_bytes()
+        assert b"SYNTHETIC_PERSONAL_CORPUS" not in work.read_bytes()
+        with closing(KnowledgeGraph(artha_dir=tmp_path, work_store=True)) as graph:
+            assert graph._conn.execute(
+                "SELECT count(*) FROM episodes WHERE source_type='structured_bootstrap'"
+            ).fetchone()[0] == 1
+            assert graph.get_entity("person-synthetic-role") is not None
+
+    @pytest.mark.parametrize("work_owned", [False, True])
+    def test_named_knowledge_extractors_use_the_source_owner(self, tmp_path, monkeypatch, work_owned):
+        import kb_bootstrap
+
+        config = tmp_path / "config"
+        config.mkdir()
+        if work_owned:
+            (config / "user_profile.yaml").write_text(
+                "private_overrides: {work_knowledge_paths: [knowledge]}\n", encoding="utf-8")
+        knowledge = tmp_path / "knowledge"
+        knowledge.mkdir()
+        (knowledge / "tool-system-inventory.md").write_text(
+            "## 1. Tools\n| **Example Tool** | Testing | Notes |\n", encoding="utf-8")
+        (knowledge / "meeting-atlas.md").write_text(
+            "| **Example Meeting** | Weekly | Monday | Group | Review | Ref |\n", encoding="utf-8")
+        personal = tmp_path / "personal.sqlite"
+        monkeypatch.setenv("ARTHA_KB_PATH", str(personal))
+        monkeypatch.setattr(kb_bootstrap, "_HASH_CACHE_PATH", tmp_path / "cache.json")
+        base = ["kb_bootstrap.py", "--artha-dir", str(tmp_path)]
+        monkeypatch.setattr(kb_bootstrap.sys, "argv", [*base, "--structured"])
+        kb_bootstrap.main()
+        monkeypatch.setattr(kb_bootstrap.sys, "argv", [*base, "--work"])
+        kb_bootstrap.main()
+        expected = {"tool-example-tool", "meeting-example-meeting"}
+        for work in (False, True):
+            with closing(KnowledgeGraph(artha_dir=tmp_path, work_store=work)) as graph:
+                found = {row[0] for row in graph._conn.execute("SELECT id FROM entities")} & expected
+                assert found == (expected if work == work_owned else set())
+
     def test_add_episode(self, tmp_path: Path) -> None:
         kg = _kg(tmp_path)
         ep_id = kg.add_episode(

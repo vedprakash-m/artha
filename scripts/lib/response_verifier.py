@@ -67,11 +67,16 @@ def _extract_entities(text: str) -> dict[str, list[str]]:
 # ---------------------------------------------------------------------------
 
 def _load_kb_text(knowledge_dir: Path) -> str:
-    """Concatenate all .md files under knowledge/ into a single string."""
-    if not knowledge_dir.is_dir():
+    """Concatenate Personal Markdown files under knowledge/."""
+    from lib.private_overrides import WorkKnowledgePaths
+
+    work_paths = WorkKnowledgePaths(knowledge_dir.absolute().parent)
+    if work_paths.contains(knowledge_dir.absolute()) or not knowledge_dir.is_dir():
         return ""
     parts: list[str] = []
     for path in sorted(knowledge_dir.glob("**/*.md")):
+        if work_paths.contains(path.absolute()):
+            continue
         try:
             parts.append(path.read_text(encoding="utf-8", errors="replace"))
         except OSError:

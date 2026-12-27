@@ -366,6 +366,13 @@ def sync(
         "stubs_written":    0,
         "errors":           [],
     }
+    from lib.private_overrides import WorkKnowledgePaths
+
+    try:
+        work_paths = WorkKnowledgePaths(_ARTHA)
+    except ValueError as exc:
+        stats["errors"].append(str(exc))
+        return stats
 
     since  = datetime.now(timezone.utc) - timedelta(days=lookback_days)
     state  = _load_state() if not full_sync else {"ingested": {}, "last_run_at": None}
@@ -375,6 +382,9 @@ def sync(
     kg = None if dry_run else get_kb(_ARTHA)
 
     for path in _iter_files(roots, since=since, exclude=exclude):
+        if work_paths.contains(path):
+            stats["files_skipped"] += 1
+            continue
         stats["files_scanned"] += 1
         etag = _file_etag(path)
         key  = str(path.resolve())
@@ -429,6 +439,7 @@ def sync(
                 episode_key=episode_key,
                 source_type="local_docs",
                 raw_content=clean_text[:2000],
+                source=source_ref,
             )
             stats["episodes_created"] += 1
 

@@ -710,7 +710,7 @@ def do_welcome() -> None:
     print()
     print(f"{_DIM}Other commands:{_RST}")
     print(f"  {_CYAN}•{_RST} python artha.py --doctor              — unified diagnostic (recommended)")
-    print(f"  {_CYAN}•{_RST} python artha.py --sync                — KB sync (inbox + SharePoint + pipeline)")
+    print(f"  {_CYAN}•{_RST} python artha.py --sync                Personal sync (inbox, Pipeline, knowledge)")
     print(f"  {_CYAN}•{_RST} python scripts/preflight.py        — detailed preflight checks")
     print(f"  {_CYAN}•{_RST} python scripts/pipeline.py --health — connector health")
     print(f"  {_CYAN}•{_RST} python artha.py --demo             — replay the demo briefing")
@@ -729,6 +729,15 @@ def do_sync() -> int:
 
     Returns zero only if all steps succeed.
     """
+    if str(_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(_SCRIPTS))
+    from lib.private_overrides import WorkKnowledgePaths
+
+    try:
+        WorkKnowledgePaths(_ROOT)
+    except ValueError as exc:
+        print(f"[sync] Refused: {exc}", file=sys.stderr)
+        return 1
     rc = 0
 
     print("[sync] Step 1/3: Process inbox drop-folder")

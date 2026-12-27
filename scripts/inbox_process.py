@@ -41,8 +41,12 @@ def main(argv: list[str] | None = None) -> int:
     from lib.knowledge_graph import get_kb
     from lib.inbox_processor import InboxProcessor
 
-    kg        = get_kb()
-    processor = InboxProcessor(_ROOT, kg, dry_run=args.dry_run)
+    try:
+        kg = get_kb(_ROOT)
+        processor = InboxProcessor(_ROOT, kg, dry_run=args.dry_run)
+    except ValueError as exc:
+        print(f"Inbox refused: {exc}", file=sys.stderr)
+        return 1
 
     if args.status:
         stats = processor.stats()

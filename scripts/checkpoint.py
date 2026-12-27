@@ -193,7 +193,8 @@ def set_aside() -> Path | None:
 
 def record_write(run_id: str, target: str, *, intent_sha: str | None = None,
                  before_sha: str | None = None, result: str | None = None,
-                 revision: str | None = None) -> dict[str, Any]:
+                 revision: str | None = None,
+                 prior_refusal: dict[str, str] | None = None) -> dict[str, Any]:
     """Persist one file independently; a second write replaces only that file."""
     if not isinstance(target, str) or not target:
         raise ValueError("Catch-up write target is invalid")
@@ -208,6 +209,8 @@ def record_write(run_id: str, target: str, *, intent_sha: str | None = None,
             entry["before_sha"] = before_sha
         if result is not None:
             entry["result"] = result
+        if result == "intent":
+            entry["prior_refusal"] = prior_refusal
         if revision is not None:
             entry["revision"] = revision
     return update_run(run_id, change)

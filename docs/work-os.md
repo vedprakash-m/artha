@@ -78,6 +78,19 @@ SharePoint notes sync is not part of `work refresh` or Personal `artha.py --sync
 The old sync only invoked it when `sharepoint_docs` was enabled. For an explicitly
 configured Work library, the separate entry point is `scripts/sharepoint_kb_sync.py`.
 
+For local knowledge, set `private_overrides.work_knowledge_paths` in the user
+profile to the installation-relative Work folders or files. Unlisted knowledge
+stays Personal. Run `python scripts/kb_bootstrap.py --work` to index those sources
+and Work State Files in the separate Work graph. Personal sync does not run this
+command or migrate old rows. Preview legacy cleanup with
+`python scripts/kb_bootstrap.py --clean-personal-graph` before deciding whether
+to apply it. Cleanup preserves a pre-clean database copy with its original data,
+retains rows whose source cannot be proven, and clears incremental cache entries
+for sources it changed. `work refresh` can update the
+Work graph from structured Work State Files without scanning the configured
+local knowledge sources. Work health and Briefing quality use Work State Files
+directly, so neither needs a populated graph.
+
 > **Tip:** If you run `/catch-up` in the morning, Work OS refresh happens automatically as a post-catch-up stage — no need to run it separately.
 
 ### Step 2 — Morning Briefing

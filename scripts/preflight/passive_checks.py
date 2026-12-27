@@ -64,10 +64,14 @@ def _resident(path: Path, *, directory: bool = False) -> tuple[bool, str]:
 
 def check_private_settings(root: Path) -> list[CheckResult]:
     """Report local policy faults without opening nonresident files or authorizing writes."""
-    from lib.private_overrides import read_device_policy, read_work_redaction_policy
+    from lib.private_overrides import WorkKnowledgePaths, read_device_policy, read_work_redaction_policy
 
     work_included = (root / "scripts/work_loop.py").is_file()
-    policies = [("Device suppression policy", "private_overrides.device_suppress", read_device_policy)]
+    policies = [
+        ("Device suppression policy", "private_overrides.device_suppress", read_device_policy),
+        ("Work knowledge source policy", "private_overrides.work_knowledge_paths",
+         lambda config_dir: WorkKnowledgePaths(Path(config_dir).parent)),
+    ]
     if work_included:
         policies.append(("Work redaction policy", "privacy.redact_keywords", read_work_redaction_policy))
     if not os.path.lexists(root / "config/user_profile.yaml"):
