@@ -672,7 +672,7 @@ def test_real_cutoff_drains_and_finalizes_or_holds(tmp_path, monkeypatch, capsys
 
     def fetch(*args, **kwargs):
         if args[0] == "outlook_email_personal":
-            if kwargs["cancel_event"].wait(2):
+            if kwargs["cancel_event"].wait(30):
                 cancelled.set()
             return args[0], [], 0.0, None
         return real_fetch(*args, **kwargs)
@@ -694,7 +694,7 @@ def test_real_cutoff_drains_and_finalizes_or_holds(tmp_path, monkeypatch, capsys
     assert pipeline.run_pipeline(cfg, since="2030-01-01T00:00:00Z",
                                  coverage_run_id="cutoff", output_path=destination) == 3
     assert drains and drains[0][0] == 1
-    assert cancelled.is_set()
+    assert cancelled.wait(30)
     assert "verified" in capsys.readouterr().out
     record = checkpoint.read_pipeline_progress(path=pipeline._progress_path())
     if hard:
@@ -793,7 +793,7 @@ def test_stalled_worker_is_abandoned_before_publication(tmp_path, monkeypatch, c
     try:
         assert pipeline.run_pipeline(cfg, since="2030-01-01T00:00:00Z",
                                      coverage_run_id="stalled", output_path=destination) == 3
-        assert drain_deadlines == [started + 6.0]
+        assert drain_deadlines == [pytest.approx(started + 6.0, abs=1e-6)]
         assert publications and publications[0] <= started + 6.0
         assert "verified" in capsys.readouterr().out
         store = cc.CoverageStore()

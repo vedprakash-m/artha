@@ -95,7 +95,8 @@ def test_fetch_bounds_http_and_lan_probe_by_shared_deadline(monkeypatch):
     ("permission", "darwin", "this app could not connect; this computer may be on another network, or Local Network access may be off for this app (System Settings > Privacy & Security > Local Network)"),
     ("refused", "darwin", "its address is known, but it did not answer; it may be off, or this computer may be on another network"),
     ("other", "darwin", "its address is known, but the connection could not be checked"),
-])
+], ids=["no-route-mac", "no-network-mac", "denied-mac", "no-route-windows", "no-network-windows", "denied-windows",
+        "refused-code-mac", "timeout-mac", "permission-mac", "refused-mac", "other-mac"])
 def test_lan_gate_explains_private_device_failure_without_retry(monkeypatch, failure, platform, message):
     from connectors import homeassistant as connector
     from lib.retry import with_retry

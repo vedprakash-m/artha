@@ -13,6 +13,7 @@ import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -556,6 +557,39 @@ class TestCmdReflectAudit:
         _audit_log("persist_written", {"key": "daily/2026-04-09"}, audit_file)
         result = _cmd_reflect_audit(5, audit_file)
         assert "pipeline_start" in result or "persist_written" in result
+
+
+def test_status_shows_the_latest_complete_review_until_a_close_is_recorded(tmp_path, monkeypatch):
+    from work import reflect
+
+    class January(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 2, 20, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(reflect, "datetime", January)
+    monkeypatch.setattr(reflect, "_work_zone", lambda: ZoneInfo("UTC"))
+    saved = tmp_path / "reflections/monthly-2025-12.md"
+    saved.parent.mkdir()
+    (tmp_path / "work-reflections-archive.md").write_text(
+        "### Rebuilt monthly review — 2025-11\n### Rebuilt quarterly review — 2025-Q3\n"
+        "### Rebuilt monthly review — 2026-01\n### Rebuilt — 2025-W50\n", encoding="utf-8")
+
+    def save(end):
+        saved.write_text(f"---\nreflection_window_start: '2025-12-01T00:00:00+00:00'\nreflection_window_end: '{end}'\n"
+                         "data_sources: {Q1: {status: ok}}\n---\n", encoding="utf-8")
+
+    save("2025-12-24T00:00:00+00:00")
+    status = reflect.cmd_reflect_status(tmp_path)
+    assert "Monthly close:  latest saved review 2025-11 (no close date recorded)" in status
+    assert "Quarterly close: latest saved review 2025-Q3 (no close date recorded)" in status
+    assert "monthly 2025-12" in status
+    save("2026-01-01T00:00:00+00:00")
+    status = reflect.cmd_reflect_status(tmp_path)
+    assert "latest saved review 2025-12" in status and "monthly 2025-12" not in status
+    (tmp_path / "reflect-current.md").write_text(
+        "---\nlast_monthly_close: '2025-12-31T20:00:00+00:00'\n---\n", encoding="utf-8")
+    assert "Monthly close:  2d 0h ago" in reflect.cmd_reflect_status(tmp_path)
 
 
 @pytest.mark.parametrize("empty", ["null", "~", ""])

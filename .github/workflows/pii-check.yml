@@ -42,11 +42,11 @@ jobs:
           if [ ! -x "${BIN_DIR}/gitleaks" ]; then
             VER=8.30.1
             BASE=https://github.com/gitleaks/gitleaks/releases/download/v${VER}
-            curl -sSfL -o gl.tgz "${BASE}/gitleaks_${VER}_linux_x64.tar.gz"
-            curl -sSfL -o gl.sum "${BASE}/gitleaks_${VER}_checksums.txt"
-            grep "gitleaks_${VER}_linux_x64.tar.gz" gl.sum | sed 's#gitleaks_.*#gl.tgz#' | sha256sum -c -
+            curl -sSfL -o "${RUNNER_TEMP}/gl.tgz" "${BASE}/gitleaks_${VER}_linux_x64.tar.gz"
+            curl -sSfL -o "${RUNNER_TEMP}/gl.sum" "${BASE}/gitleaks_${VER}_checksums.txt"
+            (cd "${RUNNER_TEMP}" && grep "gitleaks_${VER}_linux_x64.tar.gz" gl.sum | sed 's#gitleaks_.*#gl.tgz#' | sha256sum -c -)
             mkdir -p "${BIN_DIR}"
-            tar -xzf gl.tgz -C "${BIN_DIR}" gitleaks
+            tar -xzf "${RUNNER_TEMP}/gl.tgz" -C "${BIN_DIR}" gitleaks
           fi
           echo "${BIN_DIR}" >> "$GITHUB_PATH"
           "${BIN_DIR}/gitleaks" version

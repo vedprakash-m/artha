@@ -1607,7 +1607,8 @@ def cmd_reflect_status(
     """Show last close times and which horizons are due."""
     state = _load_reflect_state(state_dir)
     now = datetime.now(timezone.utc)
-    due = detect_due_horizons(state, _covered_periods(state_dir, now))
+    covered = _covered_periods(state_dir, now)
+    due = detect_due_horizons(state, covered)
 
     def _age(dt: datetime) -> str:
         if dt == _EPOCH:
@@ -1619,13 +1620,21 @@ def cmd_reflect_status(
             return f"{days}d {hours}h ago"
         return f"{hours}h ago"
 
+    def _review(closed_at: datetime, pattern: str, current: str) -> str:
+        """The close time, or the latest saved review when no close was recorded."""
+        finished = [period for period in covered if re.fullmatch(pattern, period) and period < current]
+        if closed_at != _EPOCH or not finished:
+            return _age(closed_at)
+        return f"latest saved review {max(finished)} (no close date recorded)"
+
+    today = now.astimezone(_work_zone())
     lines = [
         "## Reflection Status",
         "",
         f"  Daily close:    {_age(state.last_daily_close)}",
         f"  Weekly close:   {_age(state.last_weekly_close)}",
-        f"  Monthly close:  {_age(state.last_monthly_close)}",
-        f"  Quarterly close:{_age(state.last_quarterly_close)}",
+        f"  Monthly close:  {_review(state.last_monthly_close, r'[0-9]{4}-[0-9]{2}', today.strftime('%Y-%m'))}",
+        f"  Quarterly close: {_review(state.last_quarterly_close, r'[0-9]{4}-Q[1-4]', f'{today.year}-Q{(today.month + 2) // 3}')}",
         "",
         f"  Carry-forward items: {state.carry_forward_count}",
         "",
