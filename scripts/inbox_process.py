@@ -66,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         f"skipped_dup={stats['skipped_dup']}, "
         f"skipped_pii={stats['skipped_pii']}, "
         f"skipped_size={stats['skipped_size']}, "
+        f"held_work={stats['held_work']}, "
         f"failed={stats['failed']}"
     )
     return 0 if stats["failed"] == 0 else 1

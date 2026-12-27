@@ -815,6 +815,7 @@ def test_stalled_worker_is_abandoned_before_publication(tmp_path, monkeypatch, c
 
 
 def test_worker_drain_has_one_global_second(monkeypatch):
+    monkeypatch.setattr(time, "monotonic", lambda: 511.3)
     advance = _live_cov_fixed_clock(monkeypatch)
     timeouts = []
 
@@ -829,7 +830,8 @@ def test_worker_drain_has_one_global_second(monkeypatch):
 
     workers = pipeline._DaemonWorkers(0)
     workers.drain([Stalled(), Stalled(), Stalled()], pipeline.time.monotonic() + 3)
-    assert timeouts == [.5, .5]
+    assert timeouts == pytest.approx([.5, .5], abs=1e-6)
+    assert sum(timeouts) <= 1.0
 
 
 def test_worker_pool_drains_on_early_exit_only_once(monkeypatch):
@@ -1800,7 +1802,7 @@ def test_run_pipeline_caps_action_budget_at_preparation_entry(
     ) == 0
     assert len(deadlines) == 1
     assert deadlines[0] > real_clock + 60.0
-    assert deadlines[0] == pytest.approx(real_clock + 121.0)
+    assert deadlines[0] == pytest.approx(real_clock + 121.0, abs=1e-6)
 
 
 def test_policy_change_at_publication_prepares_no_actions(tmp_path, monkeypatch):
@@ -2508,7 +2510,7 @@ def test_action_preparation_deadline_preserves_parent_bound(
     assert status == "PREPARED | proposals=0"
     assert len(deadlines) == 1
     if budget < 60.0:
-        assert deadlines[0] == pytest.approx(caller_deadline)
+        assert deadlines[0] == pytest.approx(caller_deadline, abs=1e-6)
     else:
         assert deadlines[0] <= started + 60.1
         assert deadlines[0] > started + 59.0

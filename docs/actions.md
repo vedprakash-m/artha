@@ -28,8 +28,8 @@ All write actions are **human-gated by default**.  The AI will:
 3. Execute the handler script with the approved parameters.
 4. Log the execution to `state/audit.md`.
 
-Actions with `pii_check: true` route through `safe_cli.py` before firing — any
-PII present will be caught and the action blocked.
+The action executor applies its payload PII checks before dispatch.
+`safe_cli.py` is the outbound model wrapper, not an action handler or approval.
 
 No action sends data to external services without explicit approval. Types listed
 under `live_trial.held`, including `email_send` and `email_reply`, cannot dispatch.
@@ -53,7 +53,7 @@ actions:
     params:
       key1: "{placeholder1}"
       key2: "{placeholder2 | optional}"
-    pii_check: true                   # true = route through safe_cli.py first
+    pii_check: true                   # Apply the action executor's payload PII checks
     audit: true                       # true = log to state/audit.md
 ```
 

@@ -326,14 +326,17 @@ def test_isolated_xml_matches_changed_lines_after_cleanup(tmp_path, source_args)
     assert "No lines with coverage information" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("checkout_path,sources", [
-    ("/deleted/checkout with spaces", ["/deleted/checkout with spaces/scripts/catchup_core",
-                                      "/deleted/checkout with spaces/other"]),
-    (r"C:\deleted\checkout with spaces", [r"C:\deleted\checkout with spaces\scripts\catchup_core",
-                                          r"C:\deleted\checkout with spaces\other"]),
-    ("/deleted/checkout", ["scripts/catchup_core", "other"]),
-])
-def test_xml_normalization_changes_only_sources(tmp_path, checkout_path, sources):
+@pytest.mark.parametrize("source_style", ["native_absolute", "windows_absolute", "relative"])
+def test_xml_normalization_changes_only_sources(tmp_path, source_style):
+    from pathlib import PureWindowsPath
+
+    checkout_path = (Path(r"C:\deleted\checkout with spaces") if source_style == "windows_absolute"
+                     else tmp_path / "deleted checkout")
+    sources = ["scripts/catchup_core", "other"]
+    if source_style == "windows_absolute":
+        sources = [str(PureWindowsPath(str(checkout_path)) / source) for source in sources]
+    elif source_style == "native_absolute":
+        sources = [str(checkout_path / source) for source in sources]
     report = tmp_path / "report.xml"
     root = ET.Element("coverage", {"line-rate": "0.5", "branch-rate": "0.25"})
     source_nodes = ET.SubElement(root, "sources")
@@ -346,7 +349,7 @@ def test_xml_normalization_changes_only_sources(tmp_path, checkout_path, sources
     unrelated = tmp_path / "unrequested.xml"
     unrelated.write_bytes(report.read_bytes())
     original = unrelated.read_bytes()
-    assert runner.normalize_coverage_xml(report, Path(checkout_path), tmp_path) == 2
+    assert runner.normalize_coverage_xml(report, checkout_path, tmp_path) == 2
     normalized = ET.parse(report).getroot()
     assert [node.text for node in normalized.findall("./sources/source")] == [
         (tmp_path / "scripts/catchup_core").as_posix(), (tmp_path / "other").as_posix()]

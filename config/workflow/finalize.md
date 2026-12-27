@@ -8,7 +8,9 @@ source: config/Artha.core.md §2, Steps 12–19b
 
 Load this file after `reason.md`. The model's narrative is ready; all State
 changes have already gone through `--catchup write`. Do not write State from
-this phase. The only last call is `finish`.
+this phase. The only last call on a writable run is `finish`. In read-only mode,
+reply in chat without creating a draft, calling `finish`, archiving or counting
+the Briefing.
 
 ## Steps
 

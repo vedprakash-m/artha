@@ -109,7 +109,7 @@
     "args": [],
     "base": [
       0,
-      "## Weekly Life Scorecard\n**Overall: 🟠 2.5/5.0** · <DATE>\n\n| Dimension | Score | Bar | Notes |\n|-----------|-------|-----|-------|\n| 🟠 System Health | 2.0/5 | ████░░░░░░ | insufficient data |\n| 🟡 Goals Progress | 3.0/5 | ██████░░░░ | no goals defined |\n| 🟢 Action Backlog | 4.0/5 | ████████░░ | 1 open (1 P0) |\n| 🟡 Physical Health | 3.0/5 | ██████░░░░ | vault locked or no data |\n| 🔴 Engagement Cadence | 1.0/5 | ██░░░░░░░░ | 0 session(s) this week |\n| 🟠 Work Reflection | 2.0/5 | ████░░░░░░ | Work is not included yet |\n\n_Generated: <TIME>_\n",
+      "## Weekly Life Scorecard\n**Overall: 🟠 2.6/5.0** · <DATE>\n\n| Dimension | Score | Bar | Notes |\n|-----------|-------|-----|-------|\n| 🟠 System Health | 2.0/5 | ████░░░░░░ | insufficient data |\n| 🟡 Goals Progress | 3.0/5 | ██████░░░░ | no goals defined |\n| 🟢 Action Backlog | 4.0/5 | ████████░░ | 1 open (1 P0) |\n| 🟡 Physical Health | 3.0/5 | ██████░░░░ | vault locked or no data |\n| 🔴 Engagement Cadence | 1.0/5 | ██░░░░░░░░ | 0 session(s) this week |\n\n_Generated: <TIME>_\n",
       ""
     ]
   },

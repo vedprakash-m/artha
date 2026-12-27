@@ -328,7 +328,9 @@ def test_daily_refuses_local_push_and_public_hook_accepts_only_exact_commit(publ
     monkeypatch.setattr(tool, "owner_confirmation", lambda value: None)
     receipt(root.parent / "export", digest)
     tool.publish(root, public, root.parent / "export", approve=digest)
-    assert git(public, "push", "--force", "origin", "main", check=False).returncode != 0
+    forced = git(public, "push", "--force", "origin", "main", check=False)
+    assert forced.returncode != 0 and "force pushes are forbidden" in forced.stdout + forced.stderr
+    assert git(root.parent / "public.git", "rev-list", "--all", "--count").stdout.strip() == "0"
     assert git(public, "push", "origin", "main", check=False).returncode == 0
     assert git(public, "push", "origin", "main:extra", check=False).returncode != 0
     assert git(public, "tag", "bad").returncode == 0
@@ -431,6 +433,16 @@ def test_public_tree_modes_deletions_and_extra_files(publication, monkeypatch):
     digest = tool.publish(root, public, root.parent / "export")
     monkeypatch.setattr(tool, "owner_confirmation", lambda value: None)
     receipt(root.parent / "export", digest)
+    exported = root.parent / "export" / "docs/run"
+    exported.write_bytes(b"tampered\n")
+    with pytest.raises(ValueError, match="exact preview"):
+        tool.publish(root, public, root.parent / "export", approve=digest)
+    exported.write_bytes(b"run\n")
+    if os.name != "nt":
+        exported.chmod(0o644)
+        with pytest.raises(ValueError, match="exact preview"):
+            tool.publish(root, public, root.parent / "export", approve=digest)
+        exported.chmod(0o755)
     tool.publish(root, public, root.parent / "export", approve=digest)
     assert git(public, "ls-tree", "HEAD", "docs/run").stdout.startswith("100755 blob")
     (public / "extra").write_text("extra\n")

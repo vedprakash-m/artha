@@ -62,6 +62,39 @@ def _resident(path: Path, *, directory: bool = False) -> tuple[bool, str]:
     return True, "resident"
 
 
+def check_private_settings(root: Path) -> list[CheckResult]:
+    """Report local policy faults without opening nonresident files or authorizing writes."""
+    from lib.private_overrides import read_device_policy, read_work_redaction_policy
+
+    work_included = (root / "scripts/work_loop.py").is_file()
+    policies = [("Device suppression policy", "private_overrides.device_suppress", read_device_policy)]
+    if work_included:
+        policies.append(("Work redaction policy", "privacy.redact_keywords", read_work_redaction_policy))
+    if not os.path.lexists(root / "config/user_profile.yaml"):
+        policies = []  # A first run has no settings to check yet.
+    profile_resident, _ = _resident(root / "config/user_profile.yaml")
+    guardrails = root / "config/guardrails.yaml"
+    checks = []
+    for name, key, reader in policies:
+        hint = f"Check {key} in config/user_profile.yaml."
+        if not profile_resident:
+            checks.append(CheckResult(name, "P1", False, f"Profile is not resident. {hint}"))
+            continue
+        if reader is read_device_policy and os.path.lexists(guardrails) and not _resident(guardrails)[0]:
+            checks.append(CheckResult(name, "P1", False, f"config/guardrails.yaml is not resident. {hint}"))
+            continue
+        try:
+            reader(str(root / "config"))
+        except (ImportError, ValueError):
+            checks.append(CheckResult(name, "P1", False, f"Policy is missing, invalid or unreadable. {hint}"))
+    if work_included and _resident(root / "state/work/work-people.md")[0]:
+        checks.append(CheckResult(
+            "Work People encryption", "P1", False,
+            "state/work/work-people.md is plaintext and requires encryption. Plan the Work vault migration before replacing it.",
+        ))
+    return checks
+
+
 def run_passive_checks(artha_dir: str | Path) -> list[CheckResult]:
     root = Path(artha_dir)
     checks: list[CheckResult] = []
@@ -77,6 +110,7 @@ def run_passive_checks(artha_dir: str | Path) -> list[CheckResult]:
             f"profile metadata is {profile_reason}",
             status="unknown",
         ))
+    checks.extend(check_private_settings(root))
 
     state = root / "state"
     state_resident, state_reason = _resident(state, directory=True)

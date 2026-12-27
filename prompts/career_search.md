@@ -228,11 +228,11 @@ Use the same evidence standard in every field. A nurse may show independent prac
 ### Block D — Comp & Market (~1,500 tokens)
 
 **Routing decision (§8.4 Multi-LLM Routing):**
-1. Check if Gemini CLI is available: `which gemini >/dev/null 2>&1` AND `GEMINI_API_KEY` is set
-2. If available: route comp research to Gemini via `scripts/safe_cli.py` with parameterized query:
+1. Only outside Catch-up, use `scripts/safe_cli.py` for external compensation research.
+2. Use public terms from the posting only, and omit anything that could identify the candidate:
    `python scripts/safe_cli.py gemini "Salary range for {role_title} at {company_name} in {location} {year}. Include sources relevant to the field: published pay schedules, labor statistics, professional surveys, or employer-disclosed ranges. Format: base range, total comp range, applicable benefits or variable pay, demand trend."`
    NEVER include: user name, current salary, visa status, CV content, recruiter names.
-3. If unavailable: perform comp research inline using training knowledge (cite uncertainty).
+3. If unavailable or refused, skip external research. Do not try another model or tool.
 
 **Gemini output truncation:** If Gemini returns >5K tokens, extract ONLY:
 ```json

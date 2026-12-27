@@ -62,7 +62,7 @@ def _inject_state(tmp_path: Path) -> Path:
     return state
 
 
-def test_background_refresh_audits_personal_state_write(tmp_path, monkeypatch):
+def test_background_refresh_audits_personal_state_write(tmp_path, monkeypatch, background_policies):
     state = tmp_path / "state"
     work = state / "work"
     work.mkdir(parents=True)
@@ -88,6 +88,157 @@ def test_background_refresh_audits_personal_state_write(tmp_path, monkeypatch):
     timestamp, event, agent, files = (state / "audit.md").read_text(encoding="utf-8").strip().split(" | ")
     assert datetime.fromisoformat(timestamp).utcoffset() == timedelta(0)
     assert (event, agent, files) == ("WORK_ISOLATION_VIOLATION", "agent:example-agent", f"files:{changed}")
+
+
+@pytest.mark.parametrize("invalid", ["redaction", "missing", "malformed", "escaping-path", "escaping-deny"])
+def test_background_launch_refuses_unvalidated_policies(tmp_path, monkeypatch, background_policies, invalid):
+    policy = background_policies
+    if invalid == "redaction":
+        (tmp_path / "config/user_profile.yaml").write_text("privacy: {}\n", encoding="utf-8")
+    elif invalid == "missing":
+        policy.unlink()
+    elif invalid == "malformed":
+        policy.write_text("read_paths: false\n", encoding="utf-8")
+    else:
+        import yaml
+        rules = yaml.safe_load(policy.read_text(encoding="utf-8"))
+        field = "write_paths" if invalid == "escaping-path" else "deny_paths"
+        rules[field] = ["state/work/../finance.md"]
+        policy.write_text(yaml.safe_dump(rules), encoding="utf-8")
+    monkeypatch.setattr(work_loop, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(work_loop, "_BACKGROUND_AGENT_COMMAND", ("example",))
+    monkeypatch.setattr(work_loop, "run_bounded", lambda *a, **k: pytest.fail("launched before validating policy"))
+    loop = WorkLoop(mode=LoopMode.REFRESH)
+    expected = r"privacy.redact_keywords.*config/user_profile.yaml" if invalid == "redaction" else "work_refresh_tools.yaml"
+    with pytest.raises(RuntimeError, match=expected):
+        loop._fetch_via_background_agent()
+
+
+@pytest.mark.parametrize(("has_kusto", "sources"), [
+    (False, [{"service_uri": "https://unused.example.invalid", "database": "unused"}]),
+    (True, []),
+    (True, [{"service_uri": "https://one.example.invalid", "database": "one"},
+            {"service_uri": "https://two.example.invalid", "database": "two"}]),
+])
+def test_background_launch_passes_scoped_host_rules(tmp_path, monkeypatch, background_policies, has_kusto, sources):
+    from stat import S_IFLNK
+    from types import SimpleNamespace
+
+    state = tmp_path / "state"
+    (state / "new-folder").mkdir()
+    (state / "work").mkdir()
+    (state / "extensionless").touch()
+    for name in ("goals (1).md", "goals-Example\u2019s Laptop.md", "goals\U0001f642.md", "goals-e\u0301.md"):
+        (state / name).touch()
+    link = state / "linked"
+    link.touch()
+    original_lstat = Path.lstat
+    monkeypatch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_mode=S_IFLNK)
+                        if path == link else original_lstat(path))
+    monkeypatch.setattr(work_loop, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(work_loop, "_BACKGROUND_AGENT_COMMAND", ("example", "wrapper-option"))
+    monkeypatch.setattr(work_loop, "private_override", lambda _, default: default)
+    monkeypatch.setattr(WorkLoop, "_projects_digest", staticmethod(lambda: "unchanged"))
+    loop = WorkLoop(mode=LoopMode.REFRESH)
+    loop._result.providers.background_agent_agent = "synthetic"
+    loop._result.providers.kusto = has_kusto
+    monkeypatch.setattr(loop, "_load_kusto_sources", lambda: sources)
+
+    def launch(args, **kwargs):
+        mcp = (["--mcp", "kusto --service-uri https://one.example.invalid --database one",
+                "--mcp", "kusto --service-uri https://two.example.invalid --database two"]
+               if has_kusto and sources else [])
+        assert args == [
+            "example", "wrapper-option", "copilot", *mcp, "--", "--agent", "synthetic",
+            *(f"--allow-tool=read({(tmp_path / path).as_posix()})" for path in (
+                "state/work/**", "config/channels.yaml", "config/connectors.yaml",
+                "config/artha_config.yaml", "config/domain_registry.yaml", "config/actions.yaml")),
+            f"--allow-tool=write({(tmp_path / 'state/work/**').as_posix()})",
+            *(f"--allow-tool={server}" for server in ("ado", "m365", "workiq", "incidents", "code-search", "kusto")),
+            "--deny-tool=shell",
+            "--deny-tool=write(state/work/work-projects.md)",
+            "--deny-tool=read(config/guardrails.yaml)",
+            *(f"--deny-tool={operation}({(tmp_path / path).as_posix()})" for operation in ("read", "write")
+              for path in ("briefings/**", "summaries/**", "backups/**", "config/user_profile.yaml", "inbox/**",
+                           "knowledge/**", "obsidian/**", "visuals/**", "tmp/**", "config/Artha*.md")),
+            *(f"--deny-tool={operation}(state/{path})" for operation in ("read", "write")
+              for path in ("extensionless", "goals ?1?.md", "goals-Example?s Laptop.md", "goals-*.md",
+                           "goals*.md", "linked", "linked/**", "new-folder/**")),
+            "-p", "Run a work data refresh. For each available MCP provider (WorkIQ, Azure Data Explorer), "
+            "fetch current data and write updated state to state/work/*.md files. Report what was "
+            "refreshed and what failed. "
+            "IMPORTANT: You may only write to state/work/ — do NOT read or write "
+            "state/finance.md, state/immigration.md, state/health.md, or any "
+            "personal state files. Do NOT read or write state/work/work-projects.md "
+            "or fetch work items: another component owns it. Writes detected outside Work State are audited.",
+        ]
+        raise RuntimeError("synthetic launch intercepted")
+
+    monkeypatch.setattr(work_loop, "run_bounded", launch)
+    with pytest.raises(RuntimeError, match="synthetic launch intercepted"):
+        loop._fetch_via_background_agent()
+
+
+@pytest.mark.parametrize("unsafe", ["work overlap", "inventory"])
+def test_background_launch_refuses_unrepresentable_state(tmp_path, monkeypatch, background_policies, unsafe):
+    state = tmp_path / "state"
+    if unsafe == "work overlap":
+        (state / "wor!").touch()
+    else:
+        original = Path.iterdir
+
+        def iterdir(path):
+            if path == state:
+                raise PermissionError("synthetic")
+            return original(path)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(work_loop, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(work_loop, "_BACKGROUND_AGENT_COMMAND", ("example",))
+    monkeypatch.setattr(work_loop, "run_bounded", lambda *a, **k: pytest.fail("launched with incomplete denies"))
+    with pytest.raises(RuntimeError, match="Cannot (protect|inspect) non-Work State"):
+        WorkLoop(mode=LoopMode.REFRESH)._fetch_via_background_agent()
+
+
+@pytest.mark.parametrize(("suffix", "limit"), [(".cmd", 8_000), (".bat", 8_000), (".exe", 32_000)])
+def test_background_launch_stays_within_windows_command_limit(tmp_path, monkeypatch, background_policies, suffix, limit):
+    from fnmatch import fnmatchcase
+    from subprocess import list2cmdline
+
+    state = tmp_path / "state"
+    (state / "work").mkdir()
+    names = [f"work-copy-{index:03d}.md" for index in range(150)]
+    for name in names:
+        (state / name).touch()
+    monkeypatch.setattr(work_loop, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(work_loop, "_BACKGROUND_AGENT_COMMAND", ("example",))
+    monkeypatch.setattr(work_loop, "private_override", lambda _, default: default)
+    monkeypatch.setattr(work_loop.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(work_loop.shutil, "which", lambda _: str(tmp_path / f"example{suffix}"))
+
+    def launch(args, **kwargs):
+        assert len(list2cmdline(args).encode("utf-16-le")) // 2 <= limit
+        for operation in ("read", "write"):
+            prefix = f"--deny-tool={operation}(state/"
+            patterns = [arg[len(prefix):-1] for arg in args
+                        if arg.startswith(prefix) and arg != "--deny-tool=write(state/work/work-projects.md)"]
+            assert all(any(fnmatchcase(name, pattern) for pattern in patterns) for name in names)
+            assert not any(fnmatchcase("work", pattern.split("/")[0]) for pattern in patterns)
+            assert len(patterns) == (1 if limit == 8_000 else len(names))
+        raise RuntimeError("synthetic launch intercepted")
+
+    monkeypatch.setattr(work_loop, "run_bounded", launch)
+    with pytest.raises(RuntimeError, match="synthetic launch intercepted"):
+        WorkLoop(mode=LoopMode.REFRESH)._fetch_via_background_agent()
+
+
+def test_background_launch_refuses_uncompressible_batch_command(tmp_path, monkeypatch, background_policies):
+    monkeypatch.setattr(work_loop, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(work_loop, "_BACKGROUND_AGENT_COMMAND", ("example.cmd", "x" * 8_000))
+    monkeypatch.setattr(work_loop.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(work_loop, "run_bounded", lambda *a, **k: pytest.fail("launched oversized batch command"))
+    with pytest.raises(RuntimeError, match="Windows command-line limit.*8,000"):
+        WorkLoop(mode=LoopMode.REFRESH)._fetch_via_background_agent()
 
 
 def _write_learned(state: Path, days_since: int = 0) -> Path:
@@ -138,10 +289,12 @@ class TestWorkLoopCLI:
         """main() must be importable and callable."""
         assert callable(main)
 
-    def test_main_mode_read_exits_zero(self, tmp_path, capsys):
+    def test_main_mode_read_exits_zero_without_redaction_policy(self, tmp_path, capsys, work_config_dir):
         _inject_state(tmp_path)
+        (work_config_dir / "user_profile.yaml").write_text("privacy: {}\n", encoding="utf-8")
         rc = main(["--mode", "read"])
         assert rc == 0
+        assert "privacy.redact_keywords" not in capsys.readouterr().err
 
     def test_main_mode_refresh_exits_zero(self, tmp_path, capsys, monkeypatch):
         import pipeline

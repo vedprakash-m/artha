@@ -338,7 +338,9 @@ def verify_export(export, expected):
             pass
         elif stat.S_ISREG(mode) and rel in files:
             git_mode = "100755" if mode & stat.S_IXUSR else "100644"
-            if git_mode != files[rel]["mode"] or hashlib.sha256(path.read_bytes()).hexdigest() != files[rel]["sha256"]:
+            # Windows has no POSIX execute bit. Its Git mode is bound by the approved manifest and verified in the committed tree.
+            wrong_mode = os.name != "nt" and git_mode != files[rel]["mode"]
+            if wrong_mode or hashlib.sha256(path.read_bytes()).hexdigest() != files[rel]["sha256"]:
                 raise ValueError("export does not match exact preview (hash or mode)")
         else:
             raise ValueError("export does not match exact preview (entry or type)")

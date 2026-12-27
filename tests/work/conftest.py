@@ -74,6 +74,18 @@ def work_config_dir(monkeypatch, tmp_path):
     return config
 
 
+@pytest.fixture
+def background_policies(tmp_path):
+    (tmp_path / "state").mkdir(exist_ok=True)
+    config = tmp_path / "config"
+    (config / "agents").mkdir(parents=True)
+    (config / "user_profile.yaml").write_text("privacy: {redact_keywords: []}\n", encoding="utf-8")
+    policy = config / "agents/work_refresh_tools.yaml"
+    tracked = Path(__file__).resolve().parents[2] / "config/agents/work_refresh_tools.yaml"
+    policy.write_bytes(tracked.read_bytes())
+    return policy
+
+
 @pytest.fixture(autouse=True)
 def _mock_unconfigured_outlook_mail(monkeypatch):
     from connectors import outlookctl_mail

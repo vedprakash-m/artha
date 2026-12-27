@@ -402,7 +402,7 @@ def _has_blocking_findings(found: dict[str, int]) -> bool:
     return any(kind != SCRIPT_REVIEW for kind in found)
 
 
-def _apply_filter(text: str, *, document: bool = False) -> tuple[str, dict[str, int]]:
+def _apply_filter(text: str, *, document: bool = False, keep_names: bool = False) -> tuple[str, dict[str, int]]:
     """Apply allowlist sentinels, PII substitutions, and restore sentinels.
 
     Returns:
@@ -427,12 +427,14 @@ def _apply_filter(text: str, *, document: bool = False) -> tuple[str, dict[str, 
     _maybe_add_name_in_subject_pattern()
     found: dict[str, int] = {}
     for compiled_re, replacement, pii_type in _PII_RULES:
+        if keep_names and pii_type == "NAME_IN_SUBJECT":
+            continue
         new_text, n = compiled_re.subn(replacement, text)
         if n > 0:
             found[pii_type] = found.get(pii_type, 0) + n
             text = new_text
 
-    for pattern, kind in _configured_name_rules():
+    for pattern, kind in (() if keep_names else _configured_name_rules()):
         new_text, n = pattern.subn("[PII-FILTERED-NAME]", text)
         if n > 0:
             found[kind] = found.get(kind, 0) + n
@@ -470,19 +472,19 @@ def scan(text: str) -> tuple[bool, dict[str, int]]:
     return _has_blocking_findings(found), found
 
 
-def scan_document(text: str) -> tuple[bool, dict[str, int]]:
+def scan_document(text: str, *, keep_names: bool = False) -> tuple[bool, dict[str, int]]:
     """Scan document prose without email-only contextual name rules."""
-    _, found = _apply_filter(text, document=True)
+    _, found = _apply_filter(text, document=True, keep_names=keep_names)
     return bool(found), found
 
 
-def filter_text(text: str) -> tuple[str, dict[str, int]]:
+def filter_text(text: str, *, keep_names: bool = False) -> tuple[str, dict[str, int]]:
     """Filter PII from text, replacing with typed placeholders.
 
     Returns:
         (filtered_text: str, found_types: dict)
     """
-    return _apply_filter(text)
+    return _apply_filter(text, keep_names=keep_names)
 
 
 # Action-payload fields to scan (order preserved for deterministic output)

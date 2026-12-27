@@ -1,6 +1,9 @@
 """Synthetic safe_cli containment tests; no external executable is started."""
 from __future__ import annotations
 
+import re
+import shlex
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -24,6 +27,30 @@ def test_extra_arguments_are_rejected_before_any_scanner_or_executable():
     with patch.object(safe_cli, "pii_scan", side_effect=AssertionError), \
          patch.object(safe_cli.subprocess, "run", side_effect=AssertionError):
         assert safe_cli.main(["safe_cli.py", "gemini", "query", "--file", "secret.txt"]) == 2
+
+
+def test_documented_safe_cli_commands_match_the_wrapper(monkeypatch):
+    root = Path(safe_cli.__file__).resolve().parents[1]
+    command = re.compile(r"\b(?:scripts[/\\])?safe_cli\.py[ \t]+([^\n`]+)")
+    monkeypatch.setattr(safe_cli, "pii_scan", lambda _: (False, {}))
+    monkeypatch.setattr(safe_cli.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        safe_cli.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    checked = 0
+    failures = []
+    for directory in ("config", "prompts", "docs"):
+        for path in sorted((root / directory).rglob("*")):
+            if path.suffix not in {".md", ".yaml", ".yml"} or not path.is_file():
+                continue
+            for match in command.finditer(path.read_text(encoding="utf-8")):
+                args = shlex.split(match[1].rstrip(" \t|"))
+                if safe_cli.main(["safe_cli.py", *args]) != 0:
+                    failures.append((path.relative_to(root).as_posix(), args))
+                checked += 1
+    assert checked, "no documented safe_cli commands found"
+    assert not failures, f"unsupported documented safe_cli commands: {failures}"
 
 
 def test_gemini_uses_exact_typed_argv_minimal_environment_and_bounds():

@@ -40,10 +40,9 @@ Track vehicle registrations, insurance, maintenance schedules, recalls, and serv
 - Regular recall notice (non-urgent)
 
 ## Recall Monitoring (monthly)
-```
-python scripts/safe_cli.py gemini "Check NHTSA recall database for VIN [last5-only] — any open safety recalls?"
-```
-Note: Use only last 5 of VIN in query for privacy.
+Use recall notices and results from the configured NHTSA skill when available.
+Do not send a VIN or any part of it to another model. If recall status is
+unverified, say so and suggest checking with the official recall authority.
 
 ## Briefing Format
 ```

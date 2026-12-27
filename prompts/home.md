@@ -60,11 +60,17 @@ Read `state/home.md` first. Then:
 Omit if nothing active or upcoming.
 
 ## Home Value Tracking (quarterly)
-When home value update is due (>90 days since last check):
+When a home value update is due (>90 days since last check), use a
+property-specific estimate only if the user supplies one or it is already part
+of admitted evidence. Do not send the property's address to another model.
+Outside Catch-up, an explicitly requested public market lookup can use a broad,
+non-identifying region:
 ```
-python scripts/safe_cli.py gemini "What is the current Zillow Zestimate for [address] [city] [state]? Also provide Redfin estimate."
+python scripts/safe_cli.py gemini "Where can I find recent public regional home price reports?"
 ```
-Update home.md with estimate + date. Note in finance.md net worth section.
+Keep a market report separate from a property estimate. Record a verified
+estimate and its date through the authorized State File workflow.
+For a property-specific public estimate, ask the user to look up the address directly on Zillow or Redfin and share the estimate if they want it recorded.
 
 ---
 

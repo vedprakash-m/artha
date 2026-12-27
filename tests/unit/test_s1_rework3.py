@@ -196,9 +196,6 @@ def test_passive_output_matches_base(fixture_root, s1_run, tmp_path, name, case)
                     f"  [MISSING]   {domain} —", f"  [MISSING]   domain_{chr(97 + index)} —", 1,
                 )
         base = case["base"]
-        if name == "scorecard" and (root / "scripts" / "work_reader.py").is_file():
-            stdout = base[1].replace("Work is not included yet", "no reflection data")
-            base = (base[0], stdout, base[2])
         assert output == [base[0], *[_normalize_comparison(value, root) for value in base[1:]]], name
 
 

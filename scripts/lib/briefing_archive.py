@@ -279,7 +279,8 @@ def _run_pii_warning(text: str, source: str) -> None:
             [sys.executable, str(_ARTHA_DIR / "scripts" / "pii_guard.py"), "scan"],
             input=text,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             timeout=10,
         )
         if result.returncode != 0:

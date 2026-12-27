@@ -2452,6 +2452,60 @@ def bind_run_coverage(
 
 
 
+def check_personal_archive(root: Path, local: Path, *, timeout: float = 25) -> str | None:
+    """Check an installed and locally enrolled archive without discovery or baseline changes."""
+    import subprocess
+    import sys
+
+    from lib.light_mode import host_id
+
+    scripts = root / "scripts"
+    if not (scripts / "mychronicles.py").is_file():
+        return None
+    failure = "archive check failed"
+    enrollment = local / "mychronicles_enrollment.json"
+    try:
+        before = enrollment.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return failure
+    try:
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                or getattr(before, "st_file_attributes", 0) & 0x400 or before.st_size > 4096):
+            return failure
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(enrollment, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino, opened.st_mode, opened.st_nlink) != (
+                before.st_dev, before.st_ino, before.st_mode, before.st_nlink,
+            ):
+                return failure
+            raw = stream.read(4097)
+        body = json.loads(raw)
+        if (len(raw) > 4096 or not isinstance(body, dict) or type(body.get("enabled")) is not bool
+                or not isinstance(body.get("host"), str) or not body["host"].strip()):
+            return failure
+        if not body["enabled"] or body["host"] != host_id():
+            return None
+    except (OSError, ValueError):
+        return failure
+    try:
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", "import json; from mychronicles import catchup_coverage; "
+             "print(json.dumps(catchup_coverage()))"],
+            cwd=scripts, env={**os.environ, "ARTHA_LOCAL_DIR": str(local)},
+            capture_output=True, text=True, timeout=timeout, check=True,
+        )
+        value = json.loads(result.stdout)
+        if (isinstance(value, str) and value.startswith("MyChronicles checked locally (")
+                and len(value) <= 1500 and value.isprintable()):
+            return value
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return failure
+
+
 def line_from_store(store: "CoverageStore | None" = None, now: str | None = None,
                     *, archive_result: str | None = None, archive_check_requested: bool = False,
                     current_run_id: str | None | object = _MISSING_RUN_ID,

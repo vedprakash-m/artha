@@ -2052,23 +2052,35 @@ def backup_snapshot(
         except SystemExit:
             log("AUTO_VALIDATE_FAILED | non_fatal | snapshot_was_created_successfully")
 
-    # KB database backup (non-fatal) — runs after prune + validate
-    knowledge_graph = None
-    try:
-        from lib.knowledge_graph import KnowledgeGraph  # noqa: PLC0415
-        knowledge_graph = KnowledgeGraph()
-        knowledge_graph.backup(tier=tier)
-        log(f"KB_BACKUP_OK | tier: {tier}")
-    except Exception as kb_exc:
-        log(f"KB_BACKUP_FAILED | tier: {tier} | error: {kb_exc}")
-    finally:
-        if knowledge_graph is not None:
-            try:
-                knowledge_graph.close()
-            except Exception as close_exc:
-                log(f"KB_CLOSE_FAILED | tier: {tier} | error: {close_exc}")
+    _backup_knowledge_graphs(tier, scope)
 
     return backed_up
+
+
+def _backup_knowledge_graphs(tier: str, scope: str) -> list[bool]:
+    from contextlib import closing
+
+    from lib.knowledge_graph import KnowledgeGraph
+
+    root = Path(_config["ARTHA_DIR"])
+    try:
+        personal = KnowledgeGraph._resolve_db_path(root)
+    except Exception as exc:
+        log(f"KB_BACKUP_FAILED | tier: {tier} | error: {exc}")
+        return []
+    stores = []
+    for work_store in ((False, True) if scope == "combined-state-files" else (False,)):
+        path = KnowledgeGraph._work_db_path(personal) if work_store else personal
+        if not path.is_file():
+            continue
+        try:
+            with closing(KnowledgeGraph(artha_dir=root, work_store=work_store)) as graph:
+                graph.backup(tier=tier)
+            stores.append(work_store)
+            log(f"KB_BACKUP_OK | tier: {tier} | work: {work_store}")
+        except Exception as exc:
+            log(f"KB_BACKUP_FAILED | tier: {tier} | work: {work_store} | error: {exc}")
+    return stores
 
 
 def _select_backup_zip(date_str: "str | None", manifest: dict) -> "str | None":

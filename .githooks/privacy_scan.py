@@ -1115,42 +1115,49 @@ def _force_push() -> bool:
             ntdll = ctypes.WinDLL("ntdll")
             kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
             kernel.OpenProcess.restype = wintypes.HANDLE
-            kernel.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
-                                                 ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
-            kernel.ReadProcessMemory.restype = wintypes.BOOL
             kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+            ]
+            kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
             ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p,
                                                         wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
             ntdll.NtQueryInformationProcess.restype = wintypes.LONG
             class Basic(ctypes.Structure):
                 _fields_ = [("reserved", ctypes.c_void_p), ("peb", ctypes.c_void_p), ("other", ctypes.c_void_p * 2),
-                            ("unique", ctypes.c_size_t), ("reserved2", ctypes.c_void_p)]
+                            ("unique", ctypes.c_size_t), ("parent", ctypes.c_size_t)]
             class Unicode(ctypes.Structure):
                 _fields_ = [("length", wintypes.USHORT), ("maximum", wintypes.USHORT), ("buffer", ctypes.c_void_p)]
-            handle = kernel.OpenProcess(0x0410, False, parent)
-            if not handle:
+            # Git for Windows can launch the hook through an MSYS shell before Python starts.
+            seen = set()
+            while parent and parent not in seen:
+                seen.add(parent)
+                handle = kernel.OpenProcess(0x0400, False, parent)
+                if not handle:
+                    return False
+                try:
+                    image = ctypes.create_unicode_buffer(32768)
+                    size = wintypes.DWORD(len(image))
+                    if (kernel.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size))
+                            and Path(image.value).name.lower() == "git.exe"):
+                        needed = wintypes.ULONG()
+                        ntdll.NtQueryInformationProcess(handle, 60, None, 0, ctypes.byref(needed))
+                        if not needed.value:
+                            return False
+                        command = ctypes.create_string_buffer(needed.value)
+                        if ntdll.NtQueryInformationProcess(handle, 60, command, len(command), None):
+                            return False
+                        value = Unicode.from_buffer(command)
+                        args = ctypes.wstring_at(value.buffer, value.length // 2) if value.length else ""
+                        break
+                    basic = Basic()
+                    if ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic), None):
+                        return False
+                    parent = basic.parent
+                finally:
+                    kernel.CloseHandle(handle)
+            else:
                 return False
-            try:
-                basic = Basic()
-                if ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic), None):
-                    return False
-                def read(address, size):
-                    value = ctypes.create_string_buffer(size)
-                    return value if kernel.ReadProcessMemory(handle, address, value, size, None) else None
-                pointer = ctypes.sizeof(ctypes.c_void_p)
-                params = read(basic.peb + 4 * pointer, pointer)
-                if not params:
-                    return False
-                address = ctypes.cast(params, ctypes.POINTER(ctypes.c_void_p))[0]
-                command = read(address + (0x70 if pointer == 8 else 0x40), ctypes.sizeof(Unicode))
-                if not command:
-                    return False
-                value = Unicode.from_buffer(command)
-                raw = read(value.buffer, value.length)
-                return bool(raw and re.search(r"(?i)(?:^|\s)(?:--force(?:-with-lease)?(?:=|\s|$)|-f(?:\s|$))",
-                                             raw.raw.decode("utf-16-le", errors="replace")))
-            finally:
-                kernel.CloseHandle(handle)
         else:
             return False
         return bool(re.search(r"(?:^|\s)(?:--force(?:-with-lease)?(?:=|\s|$)|-f(?:\s|$))", args))

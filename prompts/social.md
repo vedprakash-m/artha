@@ -14,7 +14,7 @@ last_updated: 2030-01-01
 
 Track relationships — birthdays, cultural occasions, reconnect opportunities,
 and greeting actions. Generate action proposals for occasion-appropriate greetings
-(WhatsApp messages, email greetings, visual cards via Gemini Imagen).
+(WhatsApp messages, email greetings, or generic visual concepts).
 
 Include the people and occasions the user has chosen to track.
 
@@ -38,7 +38,7 @@ Include the people and occasions the user has chosen to track.
 - Children's birthdays within 30 days
 
 **Birthday greeting protocol:**
-- 14 days out: propose generating a visual card via Gemini Imagen
+- 14 days out: offer to draft a generic visual concept
 - 7 days out: propose drafting a WhatsApp message (from `contacts.md`)
 - Day-of: surface as 🟠 URGENT if no greeting has been sent
 
@@ -52,11 +52,14 @@ Check `state/occasions.md` for upcoming cultural occasions:
 - 7 days out: propose sending WhatsApp/email greetings to relevant contact group
 - Day-of: surface as 🟡 STANDARD if no action taken
 
-**Occasion-triggered visual generation:**
+**Occasion-triggered visual concepts:** Draft locally during Catch-up. If the
+user requests external help outside Catch-up, the wrapper can return a text
+description, not an image or PNG:
 ```
-python scripts/safe_cli.py gemini -p "Generate a [occasion] greeting card with traditional [motif] elements. High quality, vibrant colors, warm tone. Save as PNG."
+python scripts/safe_cli.py gemini "Describe a greeting card with a floral border and a warm color palette. Return a short text description only."
 ```
-(No personal data in Gemini prompt — descriptive only. No PII wrapper needed per TS §8.7.)
+Use no names, amounts or other private details in any image or chart prompt.
+Do not call an image service directly if the wrapper cannot make the call.
 
 ---
 
@@ -532,7 +535,8 @@ plainly. Never invent credentials, experiences or details to match a voice.
 - Never comment on [employer] stock
 - Add `⚠️ EMPLOYER MENTION` marker if post names [employer]
 
-**Gemini trend research (§7.4):** Prompts must NEVER contain personal information:
+**Trend research (§7.4):** Use `scripts/safe_cli.py` only outside Catch-up.
+Queries must never contain personal information:
 - ✅ SAFE: "What are trending topics on LinkedIn in tech this week?"
 - ❌ UNSAFE: "What should [name] at [employer] post about?"
 

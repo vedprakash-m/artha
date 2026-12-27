@@ -74,6 +74,10 @@ Use `--dry-run` to preview what would be written without committing.
 
 Fetches fresh data from configured providers, such as a work assistant, Microsoft Graph, Azure DevOps, an incident connector, or Kusto with a query runner and writes State Files through the Work journal. Configured Kusto queries can update metrics such as delivery velocity and incident counts in `program-structure.md`. Refresh duration varies by provider.
 
+SharePoint notes sync is not part of `work refresh` or Personal `artha.py --sync`.
+The old sync only invoked it when `sharepoint_docs` was enabled. For an explicitly
+configured Work library, the separate entry point is `scripts/sharepoint_kb_sync.py`.
+
 > **Tip:** If you run `/catch-up` in the morning, Work OS refresh happens automatically as a post-catch-up stage — no need to run it separately.
 
 ### Step 2 — Morning Briefing
@@ -306,6 +310,18 @@ The tier is selected based on your `user_profile.yaml` provider config.
 - `user_profile.yaml` is gitignored — your org, team, and ADO config never reach GitHub
 - Cross-surface bridge artifacts (`work_load_pulse.json`, `work_context.json`) carry **only aggregate numeric metrics** — no strings, names, or content cross the boundary
 - `privacy.redact_keywords` in `user_profile.yaml` controls keyword redaction for Work writes
+- Before each launch, the background agent gets read and write denies for every
+  existing entry directly under `state/` except `state/work/`, including
+  extensionless files and the contents of subdirectories. Briefings, summaries,
+  backups, the user profile, and the inbox are also denied. Relative deny rules
+  match trailing path components. Conflict-copy names use segment wildcards;
+  links are denied by name without following them. On Windows, rules can be
+  grouped by prefix without matching the top-level `state/work/` directory.
+  Launch is refused if an inventory rule would match `work`, State cannot be
+  listed, or the command exceeds 8,000 characters for a batch launcher or
+  32,000 for another Windows launcher. These permissions reflect the launch-time
+  inventory; they do not cover new entries created after it or provide a
+  filesystem sandbox. The post-run audit checks certain writes, not reads.
 
 ---
 

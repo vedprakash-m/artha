@@ -720,38 +720,24 @@ def do_welcome() -> None:
 
 
 def do_sync() -> int:
-    """Run the 4-step KB sync pipeline (§10.7).
+    """Run the Personal KB sync pipeline (§10.7).
 
     Steps:
       1. inbox_process.py     — ingest drop-folder .md/.txt/.eml files
-      2. sharepoint_kb_sync.py — sync SharePoint/OneDrive docs (only if enabled)
-      3. pipeline.py            — refresh briefing signals from all connectors
-      4. kb_bootstrap.py --incremental — re-index changed knowledge files
+      2. pipeline.py          — refresh Personal briefing signals
+      3. kb_bootstrap.py      — index changed Personal knowledge files
 
-    Returns maximum return-code across all steps (0 = all green).
+    Returns zero only if all steps succeed.
     """
     rc = 0
 
-    print(f"[sync] Step 1/4 — Processing inbox drop-folder …")
+    print("[sync] Step 1/3: Process inbox drop-folder")
     rc |= _run("inbox_process.py")
 
-    print(f"[sync] Step 2/4 — SharePoint / OneDrive sync …")
-    try:
-        import yaml as _yaml
-        with open(_CONFIG / "connectors.yaml", encoding="utf-8") as _fh:
-            _cfg = _yaml.safe_load(_fh) or {}
-        _top = _cfg if "sharepoint_docs" in _cfg else _cfg.get("connectors", _cfg)
-        if _top.get("sharepoint_docs", {}).get("enabled", False):
-            rc |= _run("sharepoint_kb_sync.py")
-        else:
-            print(f"[sync]   sharepoint_docs disabled — skipped.")
-    except Exception:
-        pass  # Missing config is non-fatal; stay on the happy path
-
-    print(f"[sync] Step 3/4 — Refreshing pipeline signals …")
+    print("[sync] Step 2/3: Refresh Personal Pipeline signals")
     rc |= _run("pipeline.py")
 
-    print(f"[sync] Step 4/4 — Incremental KB bootstrap …")
+    print("[sync] Step 3/3: Index Personal knowledge")
     rc |= _run("kb_bootstrap.py", "--incremental")
 
     if rc == 0:
@@ -771,7 +757,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-wizard", action="store_true", help="With --setup: skip wizard, copy minimal profile")
     p.add_argument("--preflight", action="store_true", help="Run preflight checks and exit")
     p.add_argument("--doctor",    action="store_true", help="Run unified diagnostic and exit")
-    p.add_argument("--sync",      action="store_true", help="Run 4-step KB sync pipeline (inbox → SharePoint → pipeline → kb_bootstrap)")
+    p.add_argument("--sync",      action="store_true", help="Sync Personal inbox, Pipeline signals, and knowledge")
     args = p.parse_args(argv)
 
     if args.demo:

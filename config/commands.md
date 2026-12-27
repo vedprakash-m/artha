@@ -550,24 +550,21 @@ Context pressure: [green/yellow/red] | OAuth: [N/N healthy] | Last catch-up: [N]
 ```
 
 ### `/scorecard`
-Life Scorecard — 7-dimension life quality assessment. Generated during Sunday catch-up.
-Work reflection is optional: if `scripts/work_reader.py` is absent, an explicit Work scorecard
-answers exactly `Work is not included yet`; the Personal scorecard still renders.
+Run `scripts/scorecard_view.py` for the weekly Personal scorecard. Use `--format flash`,
+`--format standard` (default), or `--format digest`. All three formats use Personal State only.
 ```
 ━━ LIFE SCORECARD ━━━━━━━━━━━━━━━━━━━━━━━━
-Dimension               Score   Trend   Notes
-Physical Health         [N]/10  [↑↓→]   [brief note]
-Financial Health        [N]/10  [↑↓→]   [brief note]
-Career & Growth         [N]/10  [↑↓→]   [brief note]
-Family & Relationships  [N]/10  [↑↓→]   [brief note]
-Immigration & Legal     [N]/10  [↑↓→]   [brief note]
-Home & Environment      [N]/10  [↑↓→]   [brief note]
-Personal Development    [N]/10  [↑↓→]   [brief note]
+Dimension               Score           Notes
+System Health           [N]/5           [brief note]
+Goals Progress          [N]/5           [brief note]
+Action Backlog          [N]/5           [brief note]
+Physical Health         [N]/5           [brief note]
+Engagement Cadence      [N]/5           [brief note]
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Composite: [N.N]/10 [trend]    Week of [date]
+Overall: [N.N]/5    Week of [date]
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
-Dimensions scored 1–10 using state file data. Composite = average of 7 dimensions. Week-over-week trend comparison when ≥2 weeks of data available.
+Overall is the average of the five Personal dimensions.
 
 ### `/relationships`
 Relationship graph overview. Read `state/social.md`. Display:
@@ -1000,6 +997,9 @@ Reads work-calendar, work-projects, work-people, work-performance. Phase 3.
 
 ## `/work refresh` — Live Connector Refresh
 Executes full Work Operating Loop (§8.5) with live network I/O. Reports per-provider freshness afterward. This is the only command that invokes connectors inline.
+Repeat the refresh CLI's first result line verbatim before any summary. It states what
+was saved and what was not. Never report a failed or refused refresh as a success,
+even if the command shows an existing Work Briefing or some sources were saved.
 
 ## `/work query <question>` — Registered Query (Kusto Data)
 Matches `<question>` to the query registry (`state/work/golden-queries.md`).

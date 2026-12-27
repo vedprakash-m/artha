@@ -337,7 +337,7 @@ private_overrides:
   # Career and connected Work features
   career_portals: null # List of career portal entries; unset uses the career portals configuration file.
   career_title_matcher: {} # Rules for matching job titles.
-  career_archetypes: null # Labels used to group career opportunities.
+  career_archetypes: null # Groups of job-title keywords, each with a keywords list; old string labels are ignored.
   career_pdf_paper_size: null # Paper size for career PDFs, such as A4 or Letter.
   career_pdf_tagline: "" # Optional tagline for career PDFs.
   work_review_scope_level: null # Target role level used by review narratives.
@@ -364,3 +364,89 @@ private_overrides:
   content_audience_notes: "" # Extra audience guidance for writing.
   voice_profile: {} # Voice, tone, and style settings used when drafting.
   voice_profile_display: null # Optional text to show when displaying the voice profile.
+
+  # Optional device, archive and transaction controls
+  archive_legacy_option_suffix: "" # Optional suffix for older archive command aliases.
+  appliance_supply_attributes: [] # Sensor attributes to try when the supply state is not a number.
+  appliance_supply_entity_globs: [] # Entity patterns for appliance supply sensors.
+  appliance_supply_label: "" # Label shown for appliance supplies.
+  appliance_temp_variance: null # Allowed change in appliance temperature in your chosen units.
+  appliance_temperature_entity_globs: [] # Entity patterns for appliance temperature sensors.
+  appliance_temperature_label: "" # Label shown for appliance temperatures.
+  critical_devices: [] # Device IDs considered critical.
+  camera_zones: {} # Map alert policies to lists of camera IDs.
+  indoor_cameras: [] # Older setting for indoor camera IDs.
+  front_cameras: [] # Older setting for front camera IDs.
+  back_side_cameras: [] # Older setting for back or side camera IDs.
+  garage_cameras: [] # Older setting for garage camera IDs.
+  suppressed_cameras: [] # Older setting for cameras excluded from reports.
+  motion_prefix: null # Optional entity ID prefix used by camera motion sensors.
+  home_room_keywords: {} # Map room uses to matching words.
+  temperature_entity_globs: [] # Entity patterns for room temperature and humidity sensors.
+  weather_activity_keywords: [] # Words that identify weather-sensitive activities.
+  home_export_entity: "" # Sensor entity used by an optional home context export.
+  home_export_failure_event: "" # Audit label used when the home export fails.
+  home_export_telemetry_event: "" # Telemetry event used by the home export.
+  imessage_appointment_providers: {} # Map appointment sender numbers to display labels.
+  imessage_appointment_suppress_senders: [] # Senders to ignore when extracting appointments.
+  imessage_appointment_provider_hints: [] # Extra words that identify appointment providers.
+  fitness_goal_name: null # Optional title for the fitness progress line.
+  fitness_goal_deadline: null # Optional deadline label for older fitness goals.
+  fitness_goal_metrics: [] # Goal IDs and formatting rules for the fitness progress line.
+  transaction_format_overrides: {} # Extra options for built-in transaction formats.
+  transaction_payment_phrases: [] # Phrases that identify payments rather than spending.
+
+  # Optional career and knowledge settings
+  career_cover_letter_defaults: {} # Default fit, closing and signature text.
+  career_proof_point_headings: [] # Headings used to find proof points in career notes.
+  career_visual_docx_prefix: "" # Optional filename prefix for visual résumés.
+  career_visual_docx_subdirectory: "" # Optional output folder for visual résumés.
+  corporate_email_domain: "" # Email domain used to identify work mail.
+  promotion_scope_level: "" # Role level used in a promotion narrative.
+  program_structure_stem: "" # Filename stem for an existing program structure document.
+  kb_domain_files: [] # Knowledge files to check for Domain coverage.
+  kb_operational_keywords: [] # Operational terms used by knowledge matching.
+  kb_person_tree_annotations: [] # Text annotations recognized in a people tree.
+  kb_program_milestone_prefix: "" # Prefix used in program milestone headings.
+  kb_query_rewrites: [] # Configured query rewrites for knowledge files.
+  kb_timestamp_column: "" # Timestamp column used in knowledge queries.
+  newsletter_team: "" # Team label used when drafting a newsletter.
+  radar_chat_sources: [] # Chat source labels included in the trend radar.
+  teams_ai_channels: [] # Teams channels included in the AI digest.
+
+  # Optional Work controls
+  work_background_agent: {} # Agent selection and provider labels for background refresh.
+  work_background_agent_command: "" # Installed command that launches background refresh.
+  work_background_agent_id: "" # Identifier for background refresh preferences.
+  work_command_aliases: {} # Alternate names for Work review commands.
+  work_default_timezone: "" # Local Work time zone when none is set for a provider.
+  work_enhanced_provider_tier: "" # Display name for the enhanced provider tier.
+  work_exec_visibility_keywords: [] # Keywords used to flag senior stakeholder engagement.
+  work_extra_review_theme_words: [] # Extra themes to look for in Work notes.
+  work_fleet_tenant_breakdown: {} # Columns and labels in tenant metrics.
+  work_health_provider_cli: "" # Installed provider command to check in Work health.
+  work_health_provider_label: "" # Display label for the optional health provider.
+  work_high_stakes_meeting_terms: [] # Terms that flag high-stakes meetings.
+  work_incident_discovery_messages: {} # Optional messages for incident lookup.
+  work_incident_label: "" # Display label for incidents.
+  work_incident_source: {} # Incident source label and column names.
+  work_knowledge_hub_id: "" # Identifier for the optional Work knowledge provider.
+  work_knowledge_hub_server: "" # Server name used for Work knowledge queries.
+  work_kusto_query_metrics: {} # Map Work query IDs to metric formats.
+  work_leadership_deck_label: "" # Label used to recognize leadership presentations.
+  work_live_ado_organization: "" # Default organization for Work DevOps queries.
+  work_live_ado_project: "" # Default project for Work DevOps queries.
+  work_meeting_quality_extra_skip_words: [] # Words that exclude meetings from quality scoring.
+  work_optional_connector_routes: {} # Extra Work provider routes.
+  work_personal_sender_domains: [] # Sender domains excluded from Work messages.
+  work_program_label: "" # Display label for the Work program.
+  work_program_meeting_keywords: [] # Keywords used to associate meetings with the program.
+  work_reflection_personal_keywords: [] # Words that identify personal items in Work reflections.
+  work_reflection_project_patterns: [] # Project names and expressions used in Work reflections.
+  work_repository_discovery_messages: {} # Optional messages for repository lookup.
+  work_review_profile_key: "" # Existing profile section used for Work review goals.
+  work_seniority_ranks: {} # Map role words to stakeholder ranks.
+  work_stakeholder_tier_labels: {} # Map stakeholder tier numbers to display labels.
+  work_warm_start_noise_names: [] # Names to ignore when importing older Work material.
+  work_warm_start_personal_source_terms: [] # Terms used to exclude personal sources from Work import.
+  work_warm_start_project_signals: {} # Map phrases in older Work material to program names.

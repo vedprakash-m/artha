@@ -120,7 +120,11 @@ were damaged on the way.
 If a later step is refused because of its form, correct the form once and try again.
 Read-only Briefings use the regular Coverage renderer, are labeled, and are
 neither archived nor counted. They still surface must-appear items and blind
-Connectors. Never claim that a host delivered or that the owner saw a Briefing.
+Connectors, using the `start` result and only registered Personal State Files
+that may be read. Keep the `Health:` line from preflight Step 2 and name any
+unreadable encrypted Domain without guessing. Do not collect from MCP, call
+another model or write. Never claim that a host delivered or that the owner saw
+a Briefing.
 Archived and checked means ready; backup status is separate.
 
 ## Processing and reasoning

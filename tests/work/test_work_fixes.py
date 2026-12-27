@@ -306,7 +306,7 @@ def test_background_agent_tracker_history_failure_is_propagated(monkeypatch, tmp
     ("exit", "exit 7"), ("timeout", "timeout"), ("missing", "CLI not found"), ("generic", "synthetic"),
     ("cleanup", "process cleanup unverified"),
 ])
-def test_background_agent_process_failures_are_propagated(monkeypatch, tmp_path, failure, reason):
+def test_background_agent_process_failures_are_propagated(monkeypatch, tmp_path, background_policies, failure, reason):
     from lib.bounded_process import (
         BoundedProcessCleanupError, BoundedProcessResult, BoundedProcessTimeoutExpired,
     )

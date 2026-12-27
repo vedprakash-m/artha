@@ -808,22 +808,29 @@ def test_f4_powershell_runs_documented_catchup_commands(install):
     if os.name != "nt":
         assert (install.root / "scripts" / "pipeline.py").is_file()
         return
+    import site
+    import venv
+
+    home = install.root / "powershell-home"
+    venv.EnvBuilder(system_site_packages=True).create(home / ".artha-venvs" / ".venv-win")
     (install.root / "sitecustomize.py").write_text(
         "import foundation, preflight, skill_runner\n"
         "foundation.get_private_key=lambda: 'AGE-SECRET-KEY-SYNTHETIC'\n"
         "preflight.run_preflight=lambda *args, **kwargs: []\n"
         "skill_runner.main=lambda: None\n", encoding="utf-8")
     (install.root / "config" / "connectors.yaml").write_text("connectors: {}\n", encoding="utf-8")
-    env = {**os.environ, "PYTHONPATH": f"{install.root};{install.root / 'scripts'}",
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+               (str(install.root), str(install.root / "scripts"), *site.getsitepackages())),
            "ARTHA_LOCAL_DIR": str(install.root / "first"),
            "ARTHA_STATE_BACKUP_DIR": str(install.root / "first" / "state-backups"),
            "ARTHA_NO_REEXEC": "1", "PYTHONUTF8": "1",
-           "USERPROFILE": str(Path(sys.executable).parents[3])}
+           "USERPROFILE": str(home), "ARTHA_TEST_CHECKOUT": str(install.root)}
     function = 'function PY { & "$env:USERPROFILE\\.artha-venvs\\.venv-win\\Scripts\\python.exe" @args }'
     def run(command):
         return subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                               f"{function}; Set-Location -LiteralPath '{install.root}'; {command}"],
-                              env=env, capture_output=True, text=True, check=False)
+                               f"{function}; Set-Location -LiteralPath $env:ARTHA_TEST_CHECKOUT; "
+                               f"{command}; exit $LASTEXITCODE"],
+                              env=env, capture_output=True, encoding="utf-8", check=False)
     started = run("PY scripts/pipeline.py --catchup start")
     assert started.returncode == 0, started.stderr
     assert started.stdout, (started.stdout, started.stderr)

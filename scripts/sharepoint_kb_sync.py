@@ -35,6 +35,7 @@ if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
 from lib.knowledge_graph import get_kb          # noqa: E402
+from lib.local_paths import local_dir            # noqa: E402
 from lib.document_extractor import (            # noqa: E402
     DocumentExtractor,
     write_markdown_stub,
@@ -46,7 +47,7 @@ _log = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 _CONFIG_FILE   = _ARTHA / "config" / "connectors.yaml"
-_NOTES_DIR     = _ARTHA / "state" / "connectors" / "sharepoint_notes"
+_NOTES_DIR     = local_dir() / "work" / "sharepoint_notes"
 
 # Domain inference keywords (site_name / library_path / filename)
 _DOMAIN_KEYWORDS: list[tuple[str, str]] = [
@@ -230,7 +231,7 @@ def sync(
         stats["errors"].append("health_check failed")
         return stats
 
-    kg     = get_kb(artha_dir or _ARTHA)
+    kg     = get_kb(artha_dir or _ARTHA, work_store=True)
     root   = artha_dir or _ARTHA
     notes  = _NOTES_DIR
     notes.mkdir(parents=True, exist_ok=True)
@@ -276,7 +277,8 @@ def sync(
             ep_id = kg.add_episode(
                 episode_key=episode_key,
                 source_type=doc.get("source", "sharepoint"),
-                raw_content=content_text[:2000],
+                raw_content=content_text,
+                preview_limit=2000,
             )
             stats["episodes_created"] += 1
 

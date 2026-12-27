@@ -142,9 +142,11 @@ def test_configured_script_preserves_action_refusal_and_archive_warning(script_p
     assert not clean and any("PII_UNVERIFIED_SCRIPT" in entry for entry in findings)
 
     run = subprocess.run
+    encodings = []
 
     def run_with_profile(command, **kwargs):
         # Keep the real CLI in a child process; point that child at the synthetic profile.
+        encodings.append((kwargs.get("encoding"), kwargs.get("env", {}).get("PYTHONIOENCODING")))
         program = (
             "import runpy, sys; from pathlib import Path; "
             "path, config, *args = sys.argv[1:]; sys.path.insert(0, str(Path(path).parent)); "
@@ -157,6 +159,7 @@ def test_configured_script_preserves_action_refusal_and_archive_warning(script_p
     monkeypatch.setattr(subprocess, "run", run_with_profile)
     monkeypatch.setattr(briefing_archive, "_write_audit_event", lambda event, data: events.append((event, data)))
     briefing_archive._run_pii_warning(sample, "synthetic")
+    assert encodings == [("utf-8", "utf-8")]
     [(event, data)] = events
     assert event == "briefing_pii_warning" and data["source"] == "synthetic"
     assert data["detail"].splitlines()[0] == "PII_FOUND:PII_UNVERIFIED_SCRIPT"

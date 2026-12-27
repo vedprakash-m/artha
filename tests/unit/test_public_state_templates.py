@@ -1,4 +1,5 @@
 """Public starter templates and legacy fallback without live data."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -112,33 +113,40 @@ def test_setup_uses_legacy_when_public_folder_absent_and_exclusive_copy(tmp_path
     assert 'if ($created) { [System.IO.File]::Delete($temp) }' in powershell
     assert 'git config --get core.hooksPath' in powershell
     assert 'git config core.hooksPath .githooks' in powershell
-    if not shutil.which("bash"):
-        pytest.skip("Bash unavailable")
+    if os.name == "nt":
+        git = shutil.which("git")
+        bash = next((str(candidate) for parent in Path(git).resolve().parents
+                     if (candidate := parent / "bin" / "bash.exe").is_file()), None) if git else None
+    else:
+        bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash unavailable (this setup helper needs Git Bash on Windows)")
     helper = shell.split("copy_if_absent() {", 1)[1].split("\n}", 1)[0]
     source = tmp_path / "source"
     target = tmp_path / "target"
     source.write_text("starter")
     target.write_text("existing")
     command = 'copy_if_absent() {' + helper + '\n}\ncopy_if_absent "$1" "$2"'
-    subprocess.run(["bash", "-c", command, "bash", str(source), str(target)], check=True)
+    paths = [source.as_posix(), target.as_posix()]
+    subprocess.run([bash, "-c", command, "bash", *paths], check=True)
     assert target.read_text(encoding="utf-8") == "existing"
     target.unlink()
-    subprocess.run(["bash", "-c", command, "bash", str(source), str(target)], check=True)
+    subprocess.run([bash, "-c", command, "bash", *paths], check=True)
     assert target.read_text(encoding="utf-8") == "starter"
     target.unlink()
     source.unlink()
-    failed = subprocess.run(["bash", "-c", command, "bash", str(source), str(target)],
+    failed = subprocess.run([bash, "-c", command, "bash", *paths],
                             capture_output=True, text=True)
     assert failed.returncode == 1 and "Setup copy failed" in failed.stderr
     assert not target.exists() and not list(tmp_path.glob("target.artha-setup-*"))
     source.write_text("starter")
-    failed = subprocess.run(["bash", "-c", 'cat() { return 1; }\n' + command, "bash",
-                             str(source), str(target)], capture_output=True, text=True)
+    failed = subprocess.run([bash, "-c", 'cat() { return 1; }\n' + command, "bash",
+                             *paths], capture_output=True, text=True)
     assert failed.returncode == 1 and "Setup copy failed" in failed.stderr
     assert not target.exists() and not list(tmp_path.glob("target.artha-setup-*"))
     raced = subprocess.run(
-        ["bash", "-c", 'ln() { printf concurrent > "$2"; command ln "$@"; }\n' + command, "bash",
-         str(source), str(target)], capture_output=True, text=True,
+        [bash, "-c", 'ln() { printf concurrent > "$2"; command ln "$@"; }\n' + command, "bash",
+         *paths], capture_output=True, text=True,
     )
     assert raced.returncode == 0 and target.read_text(encoding="utf-8") == "concurrent"
     assert not list(tmp_path.glob("target.artha-setup-*"))

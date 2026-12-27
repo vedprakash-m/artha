@@ -5,6 +5,7 @@ tests/unit/test_knowledge_graph.py — Unit tests for scripts/lib/knowledge_grap
 from __future__ import annotations
 
 import sqlite3 as _sqlite3
+from contextlib import closing
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
@@ -557,6 +558,175 @@ class TestContextFor:
 # ---------------------------------------------------------------------------
 
 class TestEpisodes:
+    def test_writes_mask_before_database_or_wal(self, tmp_path, monkeypatch):
+        import foundation
+        import pii_guard
+
+        name, card, ssn = "Alex Example", "4111 111111111111", "123-45-6789"
+        (tmp_path / "user_profile.yaml").write_text(f"pii_guard:\n  known_names: [{name}]\n", encoding="utf-8")
+        monkeypatch.setitem(foundation._config, "CONFIG_DIR", tmp_path)
+        monkeypatch.setattr(pii_guard, "_CONFIGURED_NAME_RULES", None)
+        monkeypatch.setattr(pii_guard, "_BLOCKED_SCRIPTS", ())
+        mail = "alex@example.com"
+        text = f"Useful note: {name}; Card: {card}; SSN: {ssn}; Mail: {mail}"
+        with closing(_kg(tmp_path)) as kg:
+            episode = kg.add_episode("reading", "kb_file", text)
+            assert kg.upsert_entity({"id": name, "summary": text}, "fixture", source_episode_id=episode) == "alex-example"
+            kg.upsert_entity({"id": "books"}, "fixture")
+            kg.add_relationship("alex-example", "books", "related_to", detail=text)
+            assert name in kg.get_entity("alex-example").summary
+            assert kg._conn.execute("SELECT detail FROM relationships").fetchone()[0].count("[PII-FILTERED-") == 3
+            with pytest.raises(ValueError, match="Work content"):
+                kg.add_episode("work-record", "work", "SYNTHETIC_WORK_MARKER")
+            for path in tmp_path.glob("test-kb.sqlite*"):
+                raw = path.read_bytes()
+                assert all(value.encode() not in raw for value in (mail, card, ssn, "SYNTHETIC_WORK_MARKER"))
+
+    def test_missing_guard_refuses_writes(self, tmp_path, monkeypatch):
+        import sys
+
+        with closing(_kg(tmp_path)) as kg:
+            monkeypatch.setitem(sys.modules, "pii_guard", None)
+            with pytest.raises(RuntimeError, match="PII guard unavailable"):
+                kg.add_episode("reading", "kb_file", "Useful note")
+            assert kg.get_stats()["episodes"] == 0
+
+    def test_old_bootstrap_entity_can_still_be_updated(self, tmp_path):
+        with closing(_kg(tmp_path)) as kg:
+            kg._conn.execute(
+                "INSERT INTO episodes (episode_key,source_type,raw_content,ingested_at) VALUES (?,?,?,?)",
+                ("kb-bootstrap-reading-2030-01-01", "kb_file", "A book", "2030-01-01"),
+            )
+            kg._conn.execute(
+                "INSERT INTO entities(id,name,type,source_episode_id,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                ("alex-example", "Alex Example", "person", 1, "2030-01-01T00:00:00Z", "2030-01-01T00:00:00Z"),
+            )
+            kg._conn.commit()
+            assert kg.upsert_entity({"id": "alex-example", "summary": "Refreshed"}, "kb_file:reading.md") == "alex-example"
+            assert kg.get_entity("alex-example").summary == "Refreshed"
+
+    def test_cleanup_is_dry_run_then_removes_only_work_and_preserves_links(self, tmp_path, monkeypatch):
+        import foundation
+        import pii_guard
+        from lib.knowledge_graph import clean_personal_graph
+
+        (tmp_path / "user_profile.yaml").write_text("pii_guard:\n  known_names: [Alex Example]\n", encoding="utf-8")
+        monkeypatch.setitem(foundation._config, "CONFIG_DIR", tmp_path)
+        monkeypatch.setattr(pii_guard, "_CONFIGURED_NAME_RULES", None)
+        marker = "SYNTHETIC_WORK_MARKER"
+        with closing(_kg(tmp_path)) as kg:
+            kg._conn.executemany(
+                "INSERT INTO episodes (episode_key,source_type,raw_content,ingested_at) VALUES (?,?,?,?)",
+                [("kb-bootstrap-reading-2030-01-01", "kb_file", "Useful note: 123-45-6789", "2030-01-01"),
+                 ("kb-bootstrap-mixed-2030-01-01", "work", marker, "2030-01-01")],
+            )
+            kg._conn.execute(
+                "INSERT INTO entities(id,name,type,source_episode_id,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                ("alex-example", "Alex Example", "person", 1, "2030-01-01T00:00:00Z", "2030-01-01T00:00:00Z"),
+            )
+            kg._conn.execute(
+                "INSERT INTO kusto_queries(id,title,query_text,created_at) VALUES (?,?,?,?)",
+                ("saved", "Example query", "print Sample='kept'", "2030-01-01"),
+            )
+            kg._conn.execute(
+                "INSERT INTO kusto_queries(id,title,query_text,created_at) VALUES (?,?,?,?)",
+                ("unsafe", "Example query", "print Sample='123-45-6789'", "2030-01-01"),
+            )
+            kg._conn.commit()
+            kg.upsert_entity({"id": "books"}, "fixture")
+            kg.add_relationship("alex-example", "books", "related_to")
+        db = tmp_path / "test-kb.sqlite"
+        before = db.read_bytes()
+        assert clean_personal_graph(db)["episodes_removed"] == 1
+        assert db.read_bytes() == before
+        result = clean_personal_graph(db, apply=True)
+        assert result["episodes_removed"] == 1
+        original_copy = Path(result["backup_path"])
+        assert original_copy.parent == db.parent and b"123-45-6789" in original_copy.read_bytes()
+        with closing(_kg(tmp_path)) as kg:
+            assert [tuple(row) for row in kg._conn.execute("SELECT episode_key,raw_content FROM episodes")] == [
+                ("kb-bootstrap-reading-2030-01-01", "Useful note: [PII-FILTERED-SSN]"),
+            ]
+            assert kg.get_entity("alex-example").name == "Alex Example"
+            assert kg._conn.execute("SELECT count(*) FROM relationships").fetchone()[0] == 1
+            assert [tuple(row) for row in kg._conn.execute("SELECT id,query_text FROM kusto_queries ORDER BY id")] == [
+                ("saved", "print Sample='kept'"),
+                ("unsafe", "print Sample='[PII-FILTERED-SSN]'"),
+            ]
+            assert kg._conn.execute("SELECT count(*) FROM kb_search WHERE content MATCH 'Useful'").fetchone()[0] == 1
+        for path in (path for path in tmp_path.glob("test-kb.sqlite*") if path != original_copy):
+            assert marker.encode() not in path.read_bytes()
+            assert b"123-45-6789" not in path.read_bytes()
+
+    def test_cleanup_keeps_uncertain_work_filename_but_removes_proven_work(self, tmp_path):
+        from lib.knowledge_graph import clean_personal_graph
+
+        with closing(_kg(tmp_path)) as kg:
+            kg._conn.executemany(
+                "INSERT INTO entities(id,name,type,source,summary,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+                [
+                    ("ambiguous", "Hobby note", "person", "kb_file:work-notes.md", "SSN: 123-45-6789",
+                     "2030-01-01T00:00:00Z", "2030-01-01T00:00:00Z"),
+                    ("proven", "Work note", "person", "state/work/work-notes.md", "Synthetic work",
+                     "2030-01-01T00:00:00Z", "2030-01-01T00:00:00Z"),
+                ],
+            )
+            kg._conn.commit()
+        db = tmp_path / "test-kb.sqlite"
+        preview = clean_personal_graph(db)
+        assert preview["uncertain_kept"] == 1 and preview["rows_removed"] == 1 and preview["rows_masked"] == 1
+        clean_personal_graph(db, apply=True)
+        with closing(_kg(tmp_path)) as kg:
+            assert kg.get_entity("ambiguous").summary == "SSN: [PII-FILTERED-SSN]"
+            assert kg.get_entity("proven") is None
+            assert kg.upsert_entity({"id": "ambiguous"}, "kb_file:work-notes.md") == "ambiguous"
+
+    def test_personal_bootstrap_never_opens_work_sources(self, tmp_path, monkeypatch):
+        import kb_bootstrap
+
+        personal = tmp_path / "knowledge" / "reading.md"
+        work = tmp_path / "state" / "work" / "notes.md"
+        for path in (personal, work):
+            path.parent.mkdir(parents=True)
+        identifier = "123-45-6789"
+        personal.write_text(f"# Reading\n\n{'x' * 1975}\nSSN: {identifier}.\n", encoding="utf-8")
+        work.write_text("# SYNTHETIC_WORK_MARKER\n", encoding="utf-8")
+        alias = personal.with_name("shortcut.md")
+        alias.symlink_to(work)
+        monkeypatch.setattr(kb_bootstrap, "_KNOWLEDGE_DIR", personal.parent)
+        monkeypatch.setattr(kb_bootstrap, "_HASH_CACHE_PATH", tmp_path / "cache.json")
+        db = tmp_path / "personal.sqlite"
+        monkeypatch.setenv("ARTHA_KB_PATH", str(db))
+        read = Path.read_text
+        opened = []
+
+        def guarded_read(path, *args, **kwargs):
+            opened.append(path.resolve())
+            return read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", guarded_read)
+        assert kb_bootstrap.bootstrap(artha_dir=tmp_path, dry_run=True)["files_processed"] == 1
+        assert kb_bootstrap.bootstrap(artha_dir=tmp_path, files=[work, alias], dry_run=True)["files_processed"] == 0
+        result = kb_bootstrap.bootstrap(artha_dir=tmp_path)
+        assert result["files_processed"] == 1 and not result["errors"]
+        assert work not in opened
+        with closing(KnowledgeGraph(db_path=db)) as kg:
+            preview = kg._conn.execute("SELECT raw_content FROM episodes").fetchone()[0]
+            assert len(preview) == 2000 and "[PII-" in preview
+            for path in tmp_path.glob("personal.sqlite*"):
+                assert identifier[:3].encode() + b"-45" not in path.read_bytes()
+                assert b"SYNTHETIC_WORK_MARKER" not in path.read_bytes()
+
+    def test_work_writer_has_a_separate_database(self, tmp_path, monkeypatch):
+        personal = tmp_path / "personal.sqlite"
+        monkeypatch.setenv("ARTHA_KB_PATH", str(personal))
+        with closing(KnowledgeGraph(artha_dir=tmp_path, work_store=True)) as work:
+            work.add_episode("work-record", "work", "SYNTHETIC_WORK_MARKER")
+            assert work.get_stats()["episodes"] == 1
+        with closing(KnowledgeGraph(artha_dir=tmp_path)) as graph:
+            assert graph.get_stats()["episodes"] == 0
+        assert b"SYNTHETIC_WORK_MARKER" not in personal.read_bytes()
+
     def test_add_episode(self, tmp_path: Path) -> None:
         kg = _kg(tmp_path)
         ep_id = kg.add_episode(

@@ -44,6 +44,7 @@ if str(_SCRIPTS) not in sys.path:
 from lib.private_overrides import incident_pattern, incident_tracker_names, private_override  # noqa: E402
 from lib.knowledge_graph import (  # noqa: E402
     KnowledgeGraph,
+    clean_personal_graph,
     get_kb,
 )
 
@@ -1512,23 +1513,24 @@ def bootstrap(
     Returns summary stats dict.
     """
     base     = artha_dir or _ARTHA
-    kb_dir   = _KNOWLEDGE_DIR
+    kb_dir   = base / "knowledge" if artha_dir else _KNOWLEDGE_DIR
+    work_roots = [
+        base / "state" / "work", kb_dir / "work-scrape",
+        *(base / "state" / "connectors" / name for name in ("sharepoint_notes", "ado_notes", "meeting_notes")),
+    ]
+    work_paths = {root.resolve() for root in work_roots}
+    work_paths.update(root.absolute() for root in work_roots)
 
     if files is None:
         # Collect all markdown files across all v2.0 scan paths (§4.13 stub contract)
         scan_dirs = [
             kb_dir,
-            kb_dir / "work-scrape",
-            base / "state" / "work",
-            base / "state" / "connectors" / "sharepoint_notes",
             base / "state" / "connectors" / "inbox_notes",
-            base / "state" / "connectors" / "ado_notes",
-            base / "state" / "connectors" / "meeting_notes",
         ]
         _seen_paths: set[Path] = set()
         files = []
         for d in scan_dirs:
-            if d.is_dir():
+            if not d.is_symlink() and not any(d.resolve().is_relative_to(root) for root in work_paths) and d.is_dir():
                 for p in sorted(d.glob("*.md")):
                     if p not in _seen_paths:
                         _seen_paths.add(p)
@@ -1548,7 +1550,7 @@ def bootstrap(
 
     # Load SHA-256 hash cache (skip unchanged files unless --force)
     hash_cache: dict[str, str] = {} if (dry_run or force) else _load_hash_cache()
-    new_cache: dict[str, str] = dict(hash_cache)
+    new_cache = {key: value for key, value in hash_cache.items() if key.startswith("personal-v1:")}
 
     stats = {
         "files_processed": 0,
@@ -1562,25 +1564,31 @@ def bootstrap(
     seen_entity_ids: set[str] = set()
 
     for md_file in files:
+        resolved = md_file.resolve()
+        if md_file.is_symlink() or any(resolved.is_relative_to(root) for root in work_paths):
+            stats["files_skipped"] += 1
+            continue
         if not md_file.is_file() or md_file.suffix.lower() != ".md":
             continue
 
         # Incremental skip: unchanged files (unless --force)
-        abs_key = str(md_file.resolve())
+        abs_key = f"personal-v1:{resolved}"
         if not force:
             try:
                 current_hash = _file_sha256(md_file)
                 if hash_cache.get(abs_key) == current_hash:
                     stats["files_skipped"] += 1
                     continue
-                new_cache[abs_key] = current_hash
             except OSError:
                 pass  # process anyway if we can't hash
+                current_hash = None
+        else:
+            current_hash = None
 
         domain      = _infer_domain(md_file.stem)
         source_type = _determine_source_type(md_file, base)
         now_iso     = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        episode_key = f"kb-bootstrap-{md_file.stem}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        episode_key = f"personal-kb-bootstrap-{md_file.stem}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
 
         _log.info("Processing: %s (domain=%s, source_type=%s)", md_file.name, domain, source_type)
 
@@ -1598,24 +1606,24 @@ def bootstrap(
                 continue
 
             # Register episode
-            raw_content_preview = md_file.read_text(encoding="utf-8", errors="replace")[:2000]
             ep_id = kg.add_episode(
                 episode_key=episode_key,
                 source_type="kb_file",
-                raw_content=raw_content_preview,
+                raw_content=md_file.read_text(encoding="utf-8", errors="replace"),
+                preview_limit=2000,
             )
             stats["episodes_created"] += 1
 
             # Upsert entities
             for entity in extractor.entities:
                 entity.setdefault("source_type", source_type)
-                seen_entity_ids.add(entity.get("id", ""))
-                kg.upsert_entity(
+                entity_id = kg.upsert_entity(
                     entity,
                     source=f"kb_file:{md_file.name}",
                     confidence=float(entity.get("confidence", 0.75)),
                     source_episode_id=ep_id,
                 )
+                seen_entity_ids.add(entity_id or "")
                 stats["entities_upserted"] += 1
 
             # Add relationships
@@ -1635,6 +1643,8 @@ def bootstrap(
                     _log.debug("Rel skip %s → %s: %s", rel["from_entity"], rel["to_entity"], rel_exc)
 
             stats["files_processed"] += 1
+            if current_hash is not None:
+                new_cache[abs_key] = current_hash
 
         except Exception as exc:
             err_msg = f"{md_file.name}: {exc}"
@@ -1715,7 +1725,7 @@ def bootstrap_structured(
 
     kg: KnowledgeGraph | None = None
     if not dry_run:
-        kg = KnowledgeGraph(artha_dir=base)
+        kg = KnowledgeGraph(artha_dir=base, work_store=True)
 
     # Check incremental: skip if recently run
     if incremental and kg is not None:
@@ -2066,6 +2076,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--incremental", action="store_true",
         help="Skip structured run if recently completed (< 1 hour)",
     )
+    p.add_argument("--clean-personal-graph", action="store_true", help="Preview cleanup of the existing Personal graph")
+    p.add_argument("--apply", action="store_true", help="Apply Personal graph cleanup")
     return p
 
 
@@ -2074,6 +2086,12 @@ def main() -> None:
     args = p.parse_args()
 
     artha_dir = Path(args.artha_dir) if args.artha_dir else None
+    if args.apply and not args.clean_personal_graph or args.apply and args.dry_run:
+        p.error("--apply requires --clean-personal-graph without --dry-run")
+    if args.clean_personal_graph:
+        result = clean_personal_graph(KnowledgeGraph._resolve_db_path(artha_dir or _ARTHA), apply=args.apply)
+        print(json.dumps(result, sort_keys=True))
+        return
 
     if args.status:
         show_status(artha_dir=artha_dir)
@@ -2098,6 +2116,7 @@ def main() -> None:
             print(f"\n  Errors ({len(stats['errors'])}):")
             for e in stats["errors"][:20]:
                 print(f"    - {e}")
+            sys.exit(1)
         return
 
     files: list[Path] | None = None

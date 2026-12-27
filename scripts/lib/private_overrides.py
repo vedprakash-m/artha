@@ -16,6 +16,22 @@ class DevicePolicyError(ValueError):
     """Device-governed output must not proceed."""
 
 
+def read_work_redaction_policy(config_dir: str | Path) -> list[str]:
+    """Require an explicit Work keyword policy before starting a provider."""
+    message = "Set privacy.redact_keywords in config/user_profile.yaml to a list of nonblank strings (or [])."
+    try:
+        from lib.action_policy import load_action_policy_yaml
+
+        profile = load_action_policy_yaml((Path(config_dir) / "user_profile.yaml").read_text(encoding="utf-8"))
+    except Exception:
+        raise ValueError(message) from None
+    privacy = profile.get("privacy") if isinstance(profile, dict) else None
+    keywords = privacy.get("redact_keywords") if isinstance(privacy, dict) else None
+    if not isinstance(keywords, list) or any(not isinstance(word, str) or not word.strip() for word in keywords):
+        raise ValueError(message)
+    return keywords
+
+
 def read_device_policy(config_dir: str) -> list[dict[str, Any]]:
     """Read local device policy and retain any shared device suppression rules."""
     import yaml

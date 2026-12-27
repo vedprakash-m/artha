@@ -40,6 +40,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -50,6 +51,23 @@ import foundation as foundation
 import vault as vault
 from lib import backup_policy
 from unit_helpers import _create_test_zip, _good_markdown
+
+
+@pytest.mark.parametrize("scope,stores", [("personal-state-files", [False]), ("combined-state-files", [False, True])])
+def test_graph_backup_and_drill_respect_scope(tmp_path, monkeypatch, scope, stores):
+    from contextlib import closing
+    from lib.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "graph.sqlite"
+    monkeypatch.setenv("ARTHA_KB_PATH", str(db))
+    monkeypatch.setenv("ARTHA_KB_BACKUP_DIR", str(tmp_path / "gfs"))
+    for is_work in (False, True):
+        with closing(KnowledgeGraph(work_store=is_work)) as kg:
+            kg.add_episode("example", "work" if is_work else "inbox", "Synthetic content")
+    assert backup._backup_knowledge_graphs("daily", scope) == stores
+    personal = list((tmp_path / "gfs" / "daily").glob("*.sqlite"))
+    work = list((tmp_path / "gfs" / "work" / "daily").glob("*.sqlite"))
+    assert len(personal) == 1 and len(work) == int(True in stores)
 
 
 # ---------------------------------------------------------------------------
@@ -1782,7 +1800,23 @@ class TestGFSVersion3:
         }}
         assert backup._select_backup_zip(None, manifest) == "daily/2026-03-09.zip"
 
-    def test_encryption_interrupt_cancels_and_logs_only_known_results(self, mock_backup_env, monkeypatch, capsys):
+    @pytest.fixture
+    def encryption_shutdown(self, monkeypatch):
+        release = Event()
+
+        class ControlledPool(ThreadPoolExecutor):
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                if cancel_futures:
+                    super().shutdown(wait=False, cancel_futures=True)
+                release.set()
+                return super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+        monkeypatch.setattr(backup, "ThreadPoolExecutor", ControlledPool)
+        return release
+
+    def test_encryption_interrupt_cancels_and_logs_only_known_results(
+        self, mock_backup_env, monkeypatch, capsys, encryption_shutdown,
+    ):
         self._revision_crypto(monkeypatch)
         registry = []
         for index in range(8):
@@ -1795,7 +1829,7 @@ class TestGFSVersion3:
             invoked.append(source.name)
             if source.name == "sample0.md":
                 raise KeyboardInterrupt
-            time.sleep(0.04)
+            encryption_shutdown.wait()
             target.write_bytes(source.read_bytes())
             return True
         monkeypatch.setattr(backup, "age_encrypt", interrupt)
@@ -1805,7 +1839,7 @@ class TestGFSVersion3:
         assert not list(foundation._config["BACKUP_DIR"].glob(".artha-backup-*"))
         assert "BACKUP_OK | name: sample0" not in capsys.readouterr().out
 
-    def test_main_thread_interrupt_cancels_encryption_queue(self, mock_backup_env, monkeypatch):
+    def test_main_thread_interrupt_cancels_encryption_queue(self, mock_backup_env, monkeypatch, encryption_shutdown):
         self._revision_crypto(monkeypatch)
         registry = []
         for index in range(8):
@@ -1816,7 +1850,7 @@ class TestGFSVersion3:
         invoked = []
         def encrypt(_key, source, target):
             invoked.append(source.name)
-            time.sleep(0.04)
+            encryption_shutdown.wait()
             target.write_bytes(source.read_bytes())
             return True
         def interrupted(_futures):
@@ -3145,6 +3179,8 @@ assert backup.backup_snapshot(registry,today=date(2026,3,9),run_id='synthetic',a
             assert backup.backup_snapshot(registry, today=date(2026, 3, 10)) == 0
 
     def test_snapshot_closes_knowledge_graph_after_backup(self, mock_backup_env):
+        from lib.knowledge_graph import KnowledgeGraph
+
         source = foundation._config["STATE_DIR"] / "finance.md.age"
         source.write_bytes(_fake_age_bytes())
         registry = [{
@@ -3152,12 +3188,16 @@ assert backup.backup_snapshot(registry,today=date(2026,3,9),run_id='synthetic',a
             "restore_path": "state/finance.md.age",
         }]
         knowledge_graph = MagicMock()
+        db = mock_backup_env / "personal.sqlite"
+        db.touch()
         knowledge_graph.backup.side_effect = [None, RuntimeError("synthetic KB backup failure")]
         with (
-            patch("lib.knowledge_graph.KnowledgeGraph", return_value=knowledge_graph),
+            patch("lib.knowledge_graph.KnowledgeGraph", return_value=knowledge_graph) as factory,
             patch("backup._read_named_streams", return_value={}),
             patch("backup.do_validate_backup"),
         ):
+            factory._resolve_db_path.return_value = db
+            factory._work_db_path.side_effect = KnowledgeGraph._work_db_path
             assert backup.backup_snapshot(registry, today=date(2026, 3, 9)) == 1
             assert backup.backup_snapshot(registry, today=date(2026, 3, 10)) == 1
         assert knowledge_graph.backup.call_count == 2

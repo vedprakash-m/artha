@@ -834,6 +834,15 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
                 if not briefing_archive.matches(archived, run_id, archive.get("sha")):
                     archive = None
             if not archive:
+                if "personal_archive_line" not in run:
+                    from lib.connector_coverage import check_personal_archive
+                    archive_line = check_personal_archive(_root(), _local())
+                    run = checkpoint.update_run(
+                        run_id, lambda current: current.update(personal_archive_line=archive_line),
+                    )
+                archive_line = run["personal_archive_line"]
+                if archive_line:
+                    text = text.rstrip("\n") + f"\n\nPersonal archive: {archive_line}\n"
                 archive = briefing_archive.archive(run, text)
                 checkpoint.update_run(run_id, lambda current: current.update(archive=archive))
                 run["archive"] = archive

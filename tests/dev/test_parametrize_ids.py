@@ -9,7 +9,7 @@ def parameter_id(pytestconfig):
     conftest_path = Path(__file__).resolve().parents[1] / "conftest.py"
     plugin = next(
         plugin for plugin in pytestconfig.pluginmanager.get_plugins()
-        if getattr(plugin, "__file__", None) == str(conftest_path)
+        if getattr(plugin, "__file__", None) and Path(plugin.__file__).resolve() == conftest_path
     )
     hook = getattr(plugin, "pytest_make_parametrize_id", None)
     assert callable(hook), "large payload parameters need bounded pytest IDs"

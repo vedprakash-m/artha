@@ -1211,6 +1211,64 @@ def _freshness_loop_paths(work, monkeypatch):
     return state
 
 
+@pytest.mark.parametrize(("case", "code", "first_line", "files"), [
+    ("full", 0, "SAVED: calendar, messages, projects, boundary.", {"calendar", "comms", "projects", "boundary"}),
+    ("source down", 1, "NOT SAVED: projects. SAVED: calendar, messages, boundary. Reason: project source: offline",
+     {"calendar", "comms", "boundary"}),
+    ("policy missing", 1, "NOT SAVED: calendar, messages, projects. Reason: "
+     "privacy.redact_keywords is missing in config/user_profile.yaml",
+     set()),
+    ("publication refused", 1, "NOT SAVED: calendar, messages, projects. Reason: refused by Work publication:",
+     set()),
+])
+def test_refresh_first_line_matches_published_domains(
+    work, work_config_dir, monkeypatch, capsys, case, code, first_line, files,
+):
+    import work_loop
+    from work import live_sources, work_map
+
+    _freshness_loop_paths(work, monkeypatch)
+
+    def fetch(self):
+        if case == "policy missing":
+            pytest.fail("provider fetch started without a redaction policy")
+        self._connector_data.update(calendar=[], email=[])
+        if case == "source down":
+            self._result.errors.append("project source: offline")
+        else:
+            self._connector_data["ado"] = []
+
+    if case == "policy missing":
+        (work_config_dir / 'user_profile.yaml').write_text('privacy: {}\n', encoding='utf-8')
+        monkeypatch.setitem(sys.modules, "work.addon_question_link", SimpleNamespace(
+            refresh=lambda *_: pytest.fail("question link started without a redaction policy")))
+    if case == "publication refused":
+        def refuse():
+            raise wp.WorkPublicationBlocked("synthetic refusal")
+        monkeypatch.setattr(wp, "session", refuse)
+
+    monkeypatch.setattr(work_loop.WorkLoop, "_fetch_parallel", fetch)
+    monkeypatch.setattr(work_loop, "_render_refresh_briefing", lambda *a: "Synthetic briefing")
+    def refresh_map(*_):
+        if case == "policy missing":
+            pytest.fail("map fetch started without a redaction policy")
+        return "Synthetic map status"
+
+    monkeypatch.setattr(work_map, "refresh", refresh_map)
+    monkeypatch.setattr(work_map, "load", lambda *_: {})
+    monkeypatch.setattr(work_map, "failing", lambda *_: [])
+    monkeypatch.setattr(live_sources, "questions", lambda *_: "")
+    assert work_loop.main(["--mode", "refresh"]) == code
+    actual = capsys.readouterr().out.splitlines()[0]
+    if case == "policy missing":
+        assert actual == first_line
+    else:
+        assert actual.startswith(first_line)
+    members = work["make"]().current()["members"]
+    assert {name for name in ("calendar", "comms", "projects", "boundary")
+            if f"work_state/work-{name}.md" in members} == files
+
+
 def test_optional_failure_does_not_block_summary_and_read_renders_briefing(work, monkeypatch, capsys):
     import work_loop
     from work import helpers

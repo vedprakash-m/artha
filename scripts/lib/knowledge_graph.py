@@ -20,13 +20,16 @@ Architecture:
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import tempfile
 from collections import deque
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -763,6 +766,172 @@ def _now_utc() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _mask_graph_text(value: Any) -> Any:
+    """Check values before they are bound to SQL."""
+    try:
+        from pii_guard import filter_text, scan_document
+        if not callable(filter_text) or not callable(scan_document):
+            raise TypeError
+        if isinstance(value, str):
+            masked, _ = filter_text(value, keep_names=True)
+            masked = re.sub(r"[\w.!#$%&'*+/=?^`{|}~-]+@(?:[\w-]+\.)+[A-Za-z]{2,}",
+                            "[PII-FILTERED-EMAIL]", masked)
+            if scan_document(masked, keep_names=True)[0]:
+                raise ValueError("unmasked identifier")
+            return masked
+        if isinstance(value, dict):
+            return {key: _mask_graph_text(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [_mask_graph_text(item) for item in value]
+        if value is None or isinstance(value, (int, float)):
+            return value
+    except Exception:
+        raise RuntimeError("Knowledge graph PII guard unavailable or could not mask text") from None
+    raise ValueError("Unsupported knowledge graph value")
+
+
+def _work_provenance(*values: Any) -> bool:
+    return any(
+        isinstance(value, str) and (
+            value.casefold() in {"work", "structured_bootstrap", "sharepoint", "ado_sync", "work_db"}
+            or value.casefold().startswith(("structured:", "structured-bootstrap-", "sharepoint:"))
+            or re.search(r"(?:^|[/\\:])state[/\\]work(?:$|[/\\])", value.casefold())
+        )
+        for value in values
+    )
+
+
+def _graph_key(value: str) -> str:
+    masked = _mask_graph_text(value)
+    if masked == value:
+        return value
+    return "masked-" + hashlib.sha256(value.casefold().encode()).hexdigest()
+
+
+def clean_personal_graph(db_path: Path, *, apply: bool = False) -> dict[str, int | bool | str]:
+    """Remove identifiable Work rows and mask legacy Personal text without retaining old index pages."""
+    _mask_graph_text(None)
+    if db_path.is_symlink() or not db_path.is_file():
+        raise ValueError("Existing Personal knowledge graph required")
+    mode = "rw" if apply else "ro"
+    backup_path = None
+    with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode={mode}", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.create_function("work_provenance", -1, _work_provenance)
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        if apply:
+            conn.execute("PRAGMA secure_delete=ON")
+        conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+        if apply:
+            fd, name = tempfile.mkstemp(prefix=db_path.name + ".pre-clean-", suffix=".sqlite", dir=db_path.parent)
+            os.close(fd)
+            backup_path = Path(name)
+            try:
+                with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)) as original:
+                    with closing(sqlite3.connect(backup_path)) as copy:
+                        original.backup(copy)
+                        if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                            raise RuntimeError("Knowledge graph cleanup backup failed integrity check")
+            except Exception:
+                backup_path.unlink(missing_ok=True)
+                raise
+        # A legacy key alone cannot distinguish Personal and Work sources.
+        conn.execute("""CREATE TEMP TABLE removed_episodes AS SELECT id FROM episodes
+                        WHERE work_provenance(source_type)
+                           OR episode_key LIKE 'structured-bootstrap-%'
+                           OR episode_key LIKE 'sharepoint:%'
+                           OR EXISTS (
+                               SELECT 1 FROM entities WHERE source_episode_id=episodes.id
+                               AND work_provenance(source_type,source)
+                           ) AND NOT EXISTS (
+                               SELECT 1 FROM entities WHERE source_episode_id=episodes.id
+                               AND NOT work_provenance(source_type,source)
+                           )""")
+        conn.execute("""CREATE TEMP TABLE removed_entities AS SELECT id FROM entities
+                        WHERE source_episode_id IN removed_episodes
+                           OR work_provenance(source_type, source)""")
+        removals = {
+            "episodes": "id IN removed_episodes",
+            "entities": "id IN removed_entities",
+            "relationships": ("from_entity IN removed_entities OR to_entity IN removed_entities "
+                              "OR source_episode_id IN removed_episodes OR work_provenance(source)"),
+            "decisions": "entity_id IN removed_entities OR work_provenance(source)",
+            "milestones": "project_id IN removed_entities OR work_provenance(source)",
+            "documents": "work_provenance(source)",
+            "accomplishments": "work_provenance(source)",
+            "research_archive": ("work_provenance(source_type) OR episode_key LIKE 'structured-bootstrap-%' "
+                                 "OR episode_key LIKE 'sharepoint:%'"),
+            "kusto_queries": "work_provenance(source)",
+            "table_schemas": "work_provenance(source)",
+        }
+        conn.execute("""CREATE TEMP TABLE removed_communities AS SELECT DISTINCT community_id
+                        FROM community_members WHERE entity_id IN removed_entities""")
+        removals.update({
+            **dict.fromkeys(("entity_history", "entity_aliases", "entity_identifiers", "artifacts",
+                             "entity_context_cache"), "entity_id IN removed_entities"),
+            "document_entities": ("entity_id IN removed_entities OR document_id IN "
+                                  f"(SELECT id FROM documents WHERE {removals['documents']})"),
+            "community_summaries": "community_id IN removed_communities",
+            "community_members": "community_id IN removed_communities",
+        })
+        removed = {table: conn.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0]
+                   for table, where in removals.items()}
+        if apply:
+            conn.execute("PRAGMA defer_foreign_keys=ON")
+            for table, where in reversed(removals.items()):
+                conn.execute(f"DELETE FROM {table} WHERE {where}")
+        masked_rows = uncertain_kept = 0
+        for table, removal in removals.items():
+            columns = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})") if row["type"] == "TEXT"]
+            if not columns:
+                continue
+            where = f"NOT COALESCE(({removal}), 0)"
+            for row in conn.execute(f"SELECT rowid AS row_number, {','.join(columns)} FROM {table} WHERE {where}").fetchall():
+                source = row["source"] if "source" in columns else None
+                episode_key = row["episode_key"] if "episode_key" in columns else None
+                domain = row["domain"] if "domain" in columns else None
+                if ((isinstance(source, str) and re.search(r"(?:^|[:/\\])work-[^/\\]+\.md$", source, re.I))
+                        or (isinstance(episode_key, str) and episode_key.startswith("kb-bootstrap-"))
+                        or _work_provenance(domain)):
+                    uncertain_kept += 1
+                changes = {}
+                for name in columns:
+                    old = row[name]
+                    value = _mask_graph_text(old)
+                    if value != old:
+                        changes[name] = _graph_key(old) if name in {
+                            "episode_key", "id", "identifier", "alias", "entity_id", "from_entity", "to_entity",
+                            "project_id", "document_id",
+                        } else value
+                if changes:
+                    masked_rows += 1
+                    if apply:
+                        fields = ",".join(f"{name}=?" for name in changes)
+                        conn.execute(f"UPDATE OR ABORT {table} SET {fields} WHERE rowid=?",
+                                     (*changes.values(), row["row_number"]))
+        if apply:
+            # Rebuild from the schema's existing insert projections, including episodes without update triggers.
+            projections = conn.execute(
+                "SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_%_fts_insert'"
+            ).fetchall()
+            conn.execute("DELETE FROM kb_search")
+            for table, sql in projections:
+                match = re.search(r"VALUES\s*\((.*)\)\s*;\s*END", sql, flags=re.DOTALL)
+                if match is None:
+                    raise RuntimeError("Knowledge graph search index schema not recognized")
+                fields = match[1].replace("NEW.", "")
+                conn.execute(f"INSERT INTO kb_search(entity_id,content,domain,source_type) SELECT {fields} FROM {table}")
+            conn.execute("INSERT INTO kb_search(kb_search) VALUES ('optimize')")
+            conn.commit()
+            conn.execute("VACUUM")
+            if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                raise RuntimeError("Close all knowledge graph users and repeat cleanup to truncate the WAL")
+        return {"applied": apply, "episodes_removed": removed["episodes"],
+                "rows_removed": sum(removed.values()), "rows_masked": masked_rows,
+                "uncertain_kept": uncertain_kept,
+                **({"backup_path": str(backup_path)} if backup_path else {})}
+
 def _compute_staleness(last_validated: str | None, ttl_days: int, updated_at: str) -> str:
     """Compute effective staleness: fresh | aging | stale | expired."""
     ref = last_validated or updated_at
@@ -930,9 +1099,20 @@ class KnowledgeGraph:
         artha_dir: Path | None = None,
         db_path: Path | None = None,
         read_scope: KnowledgeGraphReadScope | None = None,
+        *,
+        work_store: bool = False,
     ) -> None:
         self._artha_dir = artha_dir or self._default_artha_dir()
         self._db_path = db_path or self._resolve_db_path(self._artha_dir)
+        if work_store:
+            if db_path is not None:
+                raise ValueError("Work store path is derived from the Personal store")
+            personal = self._db_path
+            self._db_path = self._work_db_path(personal)
+            if self._db_path.is_symlink() or (self._db_path.exists() and personal.exists()
+                                             and self._db_path.samefile(personal)):
+                raise ValueError("Work graph must be separate from the Personal graph")
+        self._work_store = work_store
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._read_scope = read_scope or KnowledgeGraphReadScope(
             profile="local-work",
@@ -941,9 +1121,34 @@ class KnowledgeGraph:
         self._conn = _open_kb(self._db_path)
         self._ensure_schema()
 
+    def _check_scope(self, *values: Any) -> None:
+        if not self._work_store and _work_provenance(*values):
+            raise ValueError("Work content is not allowed in the Personal knowledge graph")
+
+    def _check_episode_scope(self, episode_id: int | None) -> None:
+        if episode_id is not None and not self._work_store:
+            row = self._conn.execute(
+                "SELECT episode_key,source_type FROM episodes WHERE id=?", (episode_id,),
+            ).fetchone()
+            if row is not None:
+                self._check_scope(*row)
+
+    def _check_entity_scope(self, entity_id: str) -> None:
+        if not self._work_store:
+            row = self._conn.execute(
+                "SELECT domain,source_type,source,source_episode_id FROM entities WHERE id=?", (entity_id,),
+            ).fetchone()
+            if row is not None:
+                self._check_scope(row["domain"], row["source_type"], row["source"])
+                self._check_episode_scope(row["source_episode_id"])
+
     # ------------------------------------------------------------------
     # Path resolution
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _work_db_path(personal: Path) -> Path:
+        return personal.with_name(f"{personal.stem}-work{personal.suffix}")
 
     @staticmethod
     def _default_artha_dir() -> Path:
@@ -2298,8 +2503,14 @@ class KnowledgeGraph:
         source_episode_id: pass the ID returned by add_episode() for full
         provenance linkage.
         """
+        domains = entity.get("domains")
+        self._check_scope(source, entity.get("domain"), entity.get("source_type"),
+                          *(domains if isinstance(domains, list) else [domains]))
+        self._check_episode_scope(source_episode_id)
+        eid = _graph_key(entity.get("id", "")).strip().lower().replace(" ", "-")
+        entity = _mask_graph_text(entity)
+        source = _mask_graph_text(source)
         now = _now_utc()
-        eid = entity.get("id", "").strip().lower().replace(" ", "-")
         if not eid:
             raise ValueError("entity['id'] is required and must be non-empty")
 
@@ -2361,7 +2572,9 @@ class KnowledgeGraph:
                 )
             else:
                 # Update — log diffs to entity_history
-                e = dict(existing)
+                self._check_scope(existing["domain"], existing["source_type"], existing["source"])
+                self._check_episode_scope(existing["source_episode_id"])
+                e = _mask_graph_text(dict(existing))
                 new_vals: dict[str, Any] = {
                     "name":               entity.get("name", e["name"]),
                     "type":               entity.get("type", e["type"]),
@@ -2439,6 +2652,12 @@ class KnowledgeGraph:
         Sets valid_from=now() on new edges.
         Merge logged to entity_history for both endpoints.
         """
+        self._check_scope(kwargs.get("source"))
+        self._check_episode_scope(kwargs.get("source_episode_id"))
+        from_id, to_id, rel_type = _graph_key(from_id), _graph_key(to_id), _mask_graph_text(rel_type)
+        self._check_entity_scope(from_id)
+        self._check_entity_scope(to_id)
+        kwargs = _mask_graph_text(kwargs)
         now = _now_utc()
         label     = kwargs.get("label")
         detail    = kwargs.get("detail")
@@ -2472,10 +2691,10 @@ class KnowledgeGraph:
             else:
                 e = dict(existing)
                 merged_conf   = max(confidence, float(e.get("confidence") or 0.5))
-                existing_detail = e.get("detail") or ""
+                existing_detail = _mask_graph_text(e.get("detail") or "")
                 merged_detail   = detail or existing_detail
                 if detail and existing_detail and detail != existing_detail:
-                    merged_detail = f"{existing_detail}; {detail}"
+                    merged_detail = _mask_graph_text(f"{existing_detail}; {detail}")
 
                 self._conn.execute(
                     """UPDATE relationships SET
@@ -2517,6 +2736,7 @@ class KnowledgeGraph:
         Used when a dependency changes. Logs to entity_history for both
         endpoints. Never deletes — bi-temporal soft-delete.
         """
+        reason = _mask_graph_text(reason)
         now = _now_utc()
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -2539,7 +2759,7 @@ class KnowledgeGraph:
                        VALUES (?,?,?,?,?,?)""",
                     (
                         ep_id, now, "relationship_deactivated",
-                        f"{r['from_entity']}->{r['rel_type']}->{r['to_entity']}",
+                        _mask_graph_text(f"{r['from_entity']}->{r['rel_type']}->{r['to_entity']}"),
                         f"deactivated:{reason}",
                         "deactivate_relationship",
                     ),
@@ -2561,8 +2781,15 @@ class KnowledgeGraph:
         episode_key: str,
         source_type: str,
         raw_content: str | None = None,
+        *,
+        preview_limit: int | None = None,
     ) -> int:
         """Record a new ingestion episode. Returns the episode ID."""
+        self._check_scope(episode_key, source_type)
+        episode_key = _graph_key(episode_key)
+        source_type, raw_content = _mask_graph_text(source_type), _mask_graph_text(raw_content)
+        if raw_content is not None and preview_limit is not None:
+            raw_content = raw_content[:preview_limit]
         now = _now_utc()
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -2591,7 +2818,9 @@ class KnowledgeGraph:
 
     def add_alias(self, alias: str, entity_id: str) -> None:
         """Register an alias for an entity. Idempotent."""
-        norm = alias.strip().lower()
+        norm = _mask_graph_text(alias).strip().lower()
+        entity_id = _graph_key(entity_id)
+        self._check_entity_scope(entity_id)
         now = _now_utc()
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -2872,7 +3101,8 @@ class KnowledgeGraph:
                     """INSERT INTO community_summaries
                        (community_id, entity_ids, theme, summary, generated_at)
                        VALUES (?,?,?,?,?)""",
-                    (community_id, json.dumps(members), theme, summary, now),
+                    (community_id, _mask_graph_text(json.dumps(members)), _mask_graph_text(theme),
+                     _mask_graph_text(summary), now),
                 )
                 for member_id in members:
                     self._conn.execute(
@@ -2933,7 +3163,9 @@ class KnowledgeGraph:
             if backup_dir_override:
                 backup_root = Path(backup_dir_override)
             else:
-                backup_root = self._artha_dir / "backups"
+                backup_root = (self._db_path.parent if self._work_store else self._artha_dir) / "backups"
+            if self._work_store:
+                backup_root = backup_root / "work"
             tier_dir = backup_root / tier
         tier_dir.mkdir(parents=True, exist_ok=True)
         dest_path = tier_dir / fname
@@ -2969,6 +3201,7 @@ class KnowledgeGraph:
                 self._conn.backup(dest_conn)
             finally:
                 dest_conn.close()
+            self.drill_backup(tmp_path)
 
             # Verify: no .sqlite-wal sidecar was created for the backup file
             wal_sidecar = tmp_path.with_suffix(".sqlite-wal")
@@ -3021,6 +3254,16 @@ class KnowledgeGraph:
 
         _log.info("KB backup: tier=%s path=%s", tier, dest_path)
         return dest_path
+
+    @staticmethod
+    def drill_backup(path: Path) -> None:
+        """Restore the snapshot to an isolated database and verify its SQLite integrity."""
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as snapshot:
+            with closing(sqlite3.connect(":memory:")) as restored:
+                snapshot.backup(restored)
+                if (restored.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                        or restored.execute("PRAGMA foreign_key_check").fetchone() is not None):
+                    raise RuntimeError("Knowledge graph restore drill failed")
 
     def close(self) -> None:
         """Close the DB connection."""
@@ -3149,6 +3392,8 @@ def get_kb(
     artha_dir: Path | None = None,
     db_path: Path | None = None,
     read_scope: KnowledgeGraphReadScope | None = None,
+    *,
+    work_store: bool = False,
 ) -> KnowledgeGraph | NullKnowledgeGraph:
     """Safe factory for KnowledgeGraph.
 
@@ -3161,6 +3406,7 @@ def get_kb(
             artha_dir=artha_dir,
             db_path=db_path,
             read_scope=read_scope,
+            work_store=work_store,
         )
     except sqlite3.DatabaseError as exc:
         _log.error("KB corrupted — returning NullKnowledgeGraph: %s", exc)

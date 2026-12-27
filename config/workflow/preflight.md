@@ -69,7 +69,11 @@ The warning for unknown freshness remains visible. Explicit overrides: `brief:fl
 The owners are `briefing_adapter.select_briefing_format` and
 `briefing_adapter.should_warn_about_briefing_age`.
 
-Read-only mode is labeled and not archived or counted. It still shows
-must-appear Open Items and blind Connectors. A P0 failure names its reason.
+Read-only mode is labeled and not archived or counted. Use the `start` result
+and registered Personal State Files you may read to show must-appear Open Items
+and blind Connectors. Include the returned or recorded `Health:` result in the
+header. Name unreadable encrypted Domains rather than guessing, and mark
+immigration, finance or health `⛔ HIGH-STAKES DOMAIN BLIND` when inaccessible.
+Do not collect from MCP, call another model or write anything.
 
 → Load `config/workflow/fetch.md`.

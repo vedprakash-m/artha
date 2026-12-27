@@ -108,8 +108,10 @@ def _route_domain(file_path: Path) -> str:
     2. Filename stem keyword match → _FILENAME_DOMAIN_KEYWORDS
     3. Fallback: "personal"
     """
-    # Tier 1: Check each path component against subfolder map
-    for part in file_path.parts:
+    # Only inbox-relative directories are routing hints.
+    parts = tuple(part.lower() for part in file_path.parts[:-1])
+    inbox = max((i for i, part in enumerate(parts) if part == "inbox"), default=len(parts))
+    for part in parts[inbox + 1:]:
         if part.lower() in _SUBFOLDER_DOMAIN_MAP:
             return _SUBFOLDER_DOMAIN_MAP[part.lower()]
 
@@ -219,6 +221,7 @@ class InboxProcessor:
             "skipped_pii":  0,
             "skipped_dup":  0,
             "skipped_size": 0,
+            "held_work":    0,
             "failed":       0,
         }
 
@@ -275,6 +278,14 @@ class InboxProcessor:
         """Run the 8-step pipeline for a single file. Returns True on success."""
         _log.debug("Processing: %s", file_path)
 
+        domain = _route_domain(file_path)
+        resolved = file_path.resolve()
+        if (domain == "work" or _route_domain(resolved) == "work"
+                or resolved.is_relative_to((self._artha_dir / "state" / "work").resolve())):
+            self._stats["held_work"] += 1
+            _log.warning("Work input left out of the Personal inbox graph")
+            return False
+
         # Step 1: File detection — size check
         try:
             size = file_path.stat().st_size
@@ -325,9 +336,6 @@ class InboxProcessor:
             )
             self._stats["skipped_pii"] += 1
             return False
-
-        # Step 6: Domain routing
-        domain = _route_domain(file_path)
 
         if self._dry_run:
             _log.info(

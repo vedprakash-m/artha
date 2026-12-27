@@ -45,6 +45,15 @@ state_files:
     sensitivity: "elevated"
     description: "FR-32.7 per-person relationship cards. Sparse overlay on work-people.md. PII: alias/title/work context only."
 
+  - path: "state/work/work-people.md"
+    owner_agent: "artha-work-os"
+    write_frequency: "on Work refresh"
+    backup_tier: "gfs-standard"
+    max_staleness_hours: 720
+    sensitivity: "elevated"
+    encryption_required: true
+    description: "Work relationship index. The plaintext path remains active until the Work vault migration."
+
   # ── Pipeline-managed state (written by scripts/pipeline.py steps) ─────
 
   - path: "state/health-check.md"

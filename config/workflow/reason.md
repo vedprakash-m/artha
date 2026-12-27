@@ -11,7 +11,7 @@ source: config/Artha.core.md §2, Steps 8–11
 **Before executing this phase, verify:**
 - [ ] Process phase complete (all domains processed per process.md)
 - [ ] Domain extraction results are available (briefing contributions from each domain)
-- [ ] Open items updated (Step 7b)
+- [ ] Open Items updated on a writable run, or read without changes in read-only mode
 
 **Cross-domain connections REQUIRED (minimum — do not skip any):**
 - [ ] Immigration + Finance
@@ -235,6 +235,9 @@ Priority ordering:
 Write only the model narrative to a draft in the private `run_dir`. `finish`
 adds the code-written must-appear block and Coverage line; it archives under the
 run's local date. Read-only mode is not archived or counted.
+For a read-only Briefing, show must-appear Open Items and Coverage from the
+`start` result and admitted Personal State Files. Reply in chat without making
+a draft or calling `finish`.
 
 ## Error handling
 - Cross-domain reasoning failures produce partial briefing (better than nothing)

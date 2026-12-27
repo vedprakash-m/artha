@@ -47,28 +47,28 @@ When these fail, note them in the briefing footer with the message "run catch-up
 
 Only when `--catchup start` has just returned `read_only`:
 
-1. **Reason:** Show the reason that `start` gave.
-2. **Gate:** Run Windows `& "$env:USERPROFILE\.artha-venvs\.venv-win\Scripts\python.exe" scripts/preflight.py --read-only --advisory`, Mac `~/.artha-venvs/.venv/bin/python scripts/preflight.py --read-only --advisory` for the health results.
-   `--read-only` suppresses writes, enrollment and credential refresh;
-   `--advisory` only downgrades P0 presentation/exit status. Mandatory runtime controls still run.
-   Log all advisory results in the **briefing header** (not footer).
-3. **Label:** Begin briefing with:
-   `⚠️ READ-ONLY MODE — no state files updated this session`
-4. **Encrypted files:** For .age files that cannot be decrypted:
-   - List each: "🔒 [domain] — encrypted state inaccessible"
-   - **DO NOT infer or fabricate data** for inaccessible domains
-   - High-stakes domains (immigration, finance, health): prefix with
-     "⛔ HIGH-STAKES DOMAIN BLIND — run catch-up from the owner’s configured local terminal for full coverage"
-5. **Data sources:** Process only MCP-available data (Gmail, GCal, Slack).
-   Note in briefing footer: "PII scan: limited (MCP-direct data, no pipeline filtering)."
-6. **Skip write steps:** Steps 7, 7b, 14, 15, 16, 17, 18, 19, 20 — log each as:
-   "⏭️ Step N skipped — read-only mode"
-7. **Output:** Briefing to stdout only. Do NOT attempt to write to `briefings/`.
-8. **Footer:** End every read-only briefing with:
+1. **Label and reason:** Begin with `⚠️ READ-ONLY MODE: no State Files updated`
+   and show the reason returned by `start`.
+2. **Evidence:** Use what `start` returned and the registered Personal State
+   Files you are allowed to read. Show must-appear Open Items, other relevant
+   recorded facts and blind Connectors using the regular Coverage renderer.
+   State is recorded evidence, not a new fetch. Do not collect from MCP or
+   call another model to fill gaps.
+3. **Health and blind Domains:** Include a `Health:` line in the header with
+   the returned or recorded health result, or say it is unavailable. Name each
+   encrypted Domain you cannot read; never guess its status. For immigration,
+   finance or health, prefix the notice with `⛔ HIGH-STAKES DOMAIN BLIND`
+   and suggest running Catch-up from the configured local terminal.
+4. **Output:** Reply in chat. Do not write, archive, count the Briefing or call
+   `--catchup write` or `--catchup finish`.
+5. **Footer:** End every read-only Briefing with:
    "📍 Read-only mode. State not updated. Run from the owner’s configured local terminal to persist."
 
+Outside Catch-up, `scripts/preflight.py --read-only --advisory` remains available
+for an explicitly requested health diagnostic.
+
 **Token + Network dual-failure (sandboxed host):**
-If MS Graph token is expired AND `graph.microsoft.com` is network-blocked:
+If `start` reports both an expired MS Graph token and blocked Graph access:
 - Report BOTH issues separately with distinct fix commands
 - Token expiry IS actionable from the owner’s configured local terminal even though network block is not fixable from VM
 - Do NOT conflate the two — the user needs to know which to fix and where
@@ -170,15 +170,16 @@ Every **factual claim** in briefing prose MUST carry one of these inline tokens 
 
 > **This block applies to ALL surfaces: VS Code Agent, Copilot CLI, Telegram, Claude.**
 
-**At session start:** Load `state/lessons.md` in full. Apply all active lessons before producing any artifact.
+**At every session start:** Load `state/lessons.md` and apply the active lessons.
+Reading it does not grant permission to write corrections.
 
 **Correction capture rule:** When the user provides a correction in any form ("that's wrong", "I told you before", "use X not Y", "remember this", "always use"):
-1. Acknowledge the correction explicitly
-2. **Immediately append** a new row to `state/lessons.md` before applying the correction
-3. Apply corrected behavior
-4. Confirm: "📝 Logged to lessons.md as L-NNN."
-
-**Do not wait to log** — the row is written before the artifact is re-generated, not after.
+1. Acknowledge the correction and repeat it back to the user.
+2. If writing to `state/lessons.md` is allowed, record the correction before
+   regenerating the artifact. During a writable Catch-up, use `--catchup write`.
+3. Otherwise apply the correction in the reply, say it was not saved, and record
+   it in the next writable session when the correction is available there.
+4. Confirm "📝 Logged to lessons.md as L-NNN" only after the write succeeds.
 
 **Review tag annotation rule (FR-32.2):** When creating a NEW accomplishment entry with Impact=HIGH or MEDIUM:
 - Suggest `ImpactType`, `Reach`, `ReviewArea` values (see L-018 for valid tokens)
@@ -283,7 +284,9 @@ The following files are encrypted when not in active session:
 `state/immigration.md`, `state/finance.md`, `state/insurance.md`, `state/estate.md`, `state/health.md`, `~/.artha-local/audit.md`, `state/vehicle.md`, `state/contacts.md`
 
 ### Outbound filter
-Before sending ANY query to Gemini CLI or Copilot CLI via `safe_cli.py`, the tool automatically scans for PII. If PII detected, the query is blocked and logged. Do NOT bypass `safe_cli.py` for outbound queries.
+Run external model and research calls only through `scripts/safe_cli.py`.
+It scans the query and blocks it if the scanner fails or finds PII. If the
+wrapper cannot make the call, skip it and report the gap. Do not bypass it.
 
 ### §4.3 Privacy Surface Disclosure
 
@@ -292,9 +295,10 @@ Before sending ANY query to Gemini CLI or Copilot CLI via `safe_cli.py`, the too
 - Anthropic's API usage policy: inputs/outputs are NOT used for model training (API terms, not consumer terms)
 - PII in emails is pre-filtered by `pii_guard.py` BEFORE it reaches the AI CLI; however, some non-financial PII (names, dates, subject lines) may be included in context
 
-**What Artha does NOT send externally (without `safe_cli.py` wrapper):**
-- Direct calls to Gemini, Copilot, or any external API are always routed through `safe_cli.py` which scans for PII before dispatch
-- No email bodies are sent to Gemini CLI — only sanitized summaries or web research queries
+**What Artha does not send to another model:**
+- No email bodies, State File contents, private links or identifying details.
+- Image and chart prompts must not contain names, amounts or any other private
+  details, even if the scanner would allow them.
 
 **Data flow table (Ref: TS §8.8):**
 
@@ -303,7 +307,7 @@ Before sending ANY query to Gemini CLI or Copilot CLI via `safe_cli.py`, the too
 | Email bodies | AI CLI API | Yes (pii_guard.py Layer 1) | Ephemeral (not retained) |
 | State file excerpts | Claude API | Yes (Layer 2 semantic redaction) | Ephemeral |
 | Web research queries | Gemini CLI | Yes (safe_cli.py) | Google API terms |
-| Code validation queries | Copilot CLI | Yes (safe_cli.py) | GitHub API terms |
+| Code validation | Local tools in the current session | Not sent to another CLI | Local |
 | Encrypted state files | Cloud sync (if enabled) | N/A (age-encrypted) | At rest, synced |
 | Briefing emails | Gmail (to self) | Sensitivity-filtered (§8.5) | User's inbox |
 | Open items | Microsoft To Do | No PII in descriptions | Microsoft account |
@@ -344,18 +348,21 @@ Do not invoke career scans, drafting or publication during an unrelated Catch-up
 
 ## §6 Multi-LLM Routing
 
-Route tasks to the appropriate LLM based on capability and cost. Do not call another CLI during an open Catch-up run (between `--catchup start` and `--catchup finish`).
+Do not call another model or perform external research during a Catch-up.
+Outside Catch-up, use only `scripts/safe_cli.py` for an external model or
+research call. The wrapper accepts `gemini` and one quoted text query. Do
+not pass extra flags or use direct Gemini, Copilot, image services or web tools
+as a fallback. Configured Connectors and approved actions have their own gates.
 
 | Task Type | Route To | via |
 |---|---|---|
-| Web research: Visa Bulletin, property values, recall checks, prices | Gemini CLI | `python3 scripts/safe_cli.py gemini "<query>"` |
-| URL summarization | Gemini CLI | `python3 scripts/safe_cli.py gemini "Summarize this URL: <url>"` |
+| Research on public topics: Visa Bulletin, market ranges, recalls, prices | Gemini CLI | `python3 scripts/safe_cli.py gemini "<public query>"` |
+| URL summarization | Gemini CLI | `python3 scripts/safe_cli.py gemini "Summarize this public URL: <url>"`; omit private URLs and credentials |
 | Script / config validation | Current session | Use local validation tools |
-| Visual generation (goal charts, net worth graphs) | Gemini Imagen | `gemini -p "Generate image: ..."` (no safe_cli needed — no PII in image prompts) |
-| All reasoning, state management, MCP tool use | Claude (you) | direct |
-| High-stakes ensemble (immigration, finance, estate ambiguity) | Claude + Gemini CLI | synthesize best answer |
+| Images and charts | Current session | Draft generic descriptions or render locally. The wrapper does not support image output; never send names, amounts or other private details in a visual prompt. |
+| Reasoning and State Files | Current session | Use admitted evidence and the authorized workflow |
+| High-stakes questions | Current session | State any missing evidence and do not seek an external second opinion during Catch-up |
 
-**Gemini CLI invocation:** `gemini -p "<query>"` (non-interactive, `-p` flag required)
 **Cost threshold:** If an external CLI call is estimated to return no new information (same query within 24 hrs), skip and use the cached result from `summaries/` if available.
 
 ---
@@ -424,7 +431,8 @@ Read it when doing system health checks, validating file existence, or checking 
 4. **Context window management**: If processing >100 emails, summarize batches of 20; do not attempt to hold all email content in context simultaneously
 5. **Fail gracefully**: If an MCP tool fails, note it in the briefing and continue with available data
 6. **No hallucination zone**: If you don't have data for a field (e.g., account balance, priority date), write "unknown — verify manually" not a fabricated value
-7. **Cost awareness**: Avoid redundant LLM calls. Use Gemini CLI for web lookups (free quota). Cache web research results in `summaries/` for 24 hours
+7. **Cost awareness**: Avoid redundant model calls. Outside Catch-up, use the
+   outbound wrapper for public web research and reuse a current cached result when available.
 8. **Session discipline**: At the end of every session (user says "done", "bye", "exit", or stops responding for context-window reasons), run `scripts/vault.py encrypt` with the Artha interpreter before ending to seal any stray plaintext. State is read and written in memory (`vault.py read|write`), so a session that dies leaves no decrypted State File; the next session start still warns if one is found.
 
 

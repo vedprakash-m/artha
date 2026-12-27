@@ -46,7 +46,7 @@ def _pid_gone(pid, timeout):
 
 
 @pytest.fixture
-def isolated(monkeypatch, tmp_path):
+def isolated(monkeypatch, tmp_path, background_policies):
     import pipeline
 
     state = tmp_path / "state" / "work"

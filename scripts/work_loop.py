@@ -40,6 +40,7 @@ import logging
 import platform
 import re
 import shutil
+import stat
 import sys
 import time
 import threading
@@ -49,8 +50,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 from enum import Enum
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Optional
+from unicodedata import category
 
 from lib import work_publication
 from lib.private_overrides import private_override
@@ -509,6 +512,7 @@ class WorkLoop:
         self._background_agent_error = ""
         self._background_agent_deadline: float | None = None
         self._background_agent_writer_unverified = False
+        self._refresh_policy_blocked = False
         self._projects_snapshot: str | None = None
         self._background_agent_projects_violation = False
         self._fetch_deadline: float | None = None
@@ -535,6 +539,18 @@ class WorkLoop:
             return self._result
 
     def _run_fenced(self) -> LoopResult:
+        if self.mode == LoopMode.REFRESH:
+            from foundation import get_config
+            from lib.private_overrides import read_work_redaction_policy
+
+            try:
+                read_work_redaction_policy(get_config()["CONFIG_DIR"])
+            except ValueError:
+                self._refresh_policy_blocked = True
+                self._result.errors.append("privacy.redact_keywords is missing in config/user_profile.yaml")
+                self._result.finished_at = datetime.now(timezone.utc).isoformat()
+                return self._result
+
         reason = self._background_agent_poison_reason()
         if reason:
             # An earlier Background agent may still be writing: nothing, including audit, may write state/work.
@@ -1468,6 +1484,80 @@ class WorkLoop:
         log.info("work-fetch: delegating to background agent '%s' (timeout=%ds)", agent, background_agent_timeout)
 
         try:
+            from lib.action_policy import load_action_policy_yaml
+            from lib.private_overrides import read_work_redaction_policy
+
+            read_work_redaction_policy(_REPO_ROOT / "config")
+            tools_file = _REPO_ROOT / "config/agents/work_refresh_tools.yaml"
+            tools_error = "Missing or invalid tool policy: edit config/agents/work_refresh_tools.yaml."
+            try:
+                rules = load_action_policy_yaml(tools_file.read_text(encoding="utf-8"))
+            except Exception:
+                raise ValueError(tools_error) from None
+            readable_paths = {
+                "state/work/**", "config/channels.yaml", "config/connectors.yaml",
+                "config/artha_config.yaml", "config/domain_registry.yaml", "config/actions.yaml",
+            }
+            if (not isinstance(rules, dict) or set(rules) != {"read_paths", "write_paths", "deny_paths", "mcp_servers"}
+                    or any(not isinstance(items, list) or any(not isinstance(item, str) for item in items)
+                           for items in rules.values())
+                    or not set(rules["read_paths"]) <= readable_paths
+                    or any(path != "state/work/**" for path in rules["write_paths"])
+                    or not rules["deny_paths"]
+                    or any(not re.fullmatch(r"[a-zA-Z0-9_./*?-]+", path)
+                           or path.startswith("/") or ".." in path.split("/")
+                           for path in rules["deny_paths"])
+                    or any(not re.fullmatch(r"[a-zA-Z0-9_-]+", server)
+                           or server.lower() in {"all", "shell", "read", "write", "memory", "url"}
+                           for server in rules["mcp_servers"])):
+                raise ValueError(tools_error)
+            tool_args = [
+                f"--allow-tool={operation}({(_REPO_ROOT / path).as_posix()})"
+                for operation in ("read", "write") for path in rules[f"{operation}_paths"]
+            ]
+            tool_args += [f"--allow-tool={server}" for server in rules["mcp_servers"]]
+            tool_args += [
+                "--deny-tool=shell",
+                "--deny-tool=write(state/work/work-projects.md)",
+                "--deny-tool=read(config/guardrails.yaml)",
+            ]
+            tool_args += [
+                f"--deny-tool={operation}({(_REPO_ROOT / path).as_posix()})"
+                for operation in ("read", "write") for path in rules["deny_paths"]
+            ]
+            _state_dir = _REPO_ROOT / "state"
+            if re.search(r'[()\[\]*?\\\"\x00-\x1f\x7f]', _state_dir.as_posix()):
+                raise ValueError("Cannot protect non-Work State: the State path cannot be used in Copilot permission rules.")
+            state_entries: list[tuple[str, bool]] = []
+            try:
+                inventory = _state_dir.lstat()
+                if not stat.S_ISDIR(inventory.st_mode) or getattr(inventory, "st_reparse_tag", 0) == 0xA0000003:
+                    raise OSError("State must be a real directory")
+                for child in sorted(_state_dir.iterdir()):
+                    info = child.lstat()
+                    directory = stat.S_ISDIR(info.st_mode)
+                    link = stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == 0xA0000003
+                    if child.name == "work" and directory and not link:
+                        continue
+                    pieces: list[str] = []
+                    for character in child.name:
+                        if re.fullmatch(r"[A-Za-z0-9._ -]", character):
+                            pieces.append(character)
+                        elif category(character).startswith("M"):
+                            # A composed form may consume the preceding character as well.
+                            if pieces and pieces[-1] not in ("?", "*"):
+                                pieces.pop()
+                            pieces.append("*")
+                        else:
+                            pieces.append("*" if ord(character) > 0xFFFF else "?")
+                    pattern = re.sub(r"[?*]*\*[?*]*", "*", "".join(pieces))
+                    if fnmatchcase("work", pattern.lower()):
+                        raise ValueError("Cannot protect non-Work State: a deny pattern would also match state/work.")
+                    state_entries.append((pattern, directory and not link))
+                    if link:
+                        state_entries.append((pattern, True))
+            except OSError:
+                raise ValueError("Cannot inspect non-Work State: the State directory could not be inventoried.") from None
             # Direct ADO is the only publisher of work-projects.md, so Background agent gets no ADO server.
             mcp_args: list[str] = []
             if self._result.providers.kusto:
@@ -1479,7 +1569,6 @@ class WorkLoop:
 
             # RD-36: Pre-run snapshot of state/ mtimes for post-run isolation check.
             # Compare after the subprocess to detect writes outside state/work/.
-            _state_dir = _REPO_ROOT / "state"
             _pre_run_mtimes: dict[str, float] = {}
             try:
                 for _f in _state_dir.iterdir():
@@ -1488,8 +1577,7 @@ class WorkLoop:
             except OSError:
                 pass
 
-            # Use the host's default permissions; the prompt and post-run audit
-            # do not grant or enforce tool permissions.
+            # Tool rules do not replace workspace isolation or provider permissions.
             settings = private_override("work_background_agent", {})
             settings = settings if isinstance(settings, dict) else {}
             sources = settings.get("named_providers") or "(WorkIQ, Azure Data Explorer)"
@@ -1504,7 +1592,7 @@ class WorkLoop:
                 "state/finance.md, state/immigration.md, state/health.md, or any "
                 "personal state files. Do NOT read or write state/work/work-projects.md "
                 "or fetch work items: another component owns it. "
-                "Isolation is enforced and violations are audited."
+                "Writes detected outside Work State are audited."
             )
 
             # The bounded runner kills the whole process tree at the deadline and verifies it before returning,
@@ -1512,13 +1600,42 @@ class WorkLoop:
             command = _background_agent_command()
             if not command:
                 raise RuntimeError("background agent not configured")
-            proc = run_bounded(
-                [
-                    *command, "copilot",
+
+            def invocation(patterns: list[str]) -> list[str]:
+                return [
+                    *command, "copilot", *mcp_args, "--",
                     "--agent", agent,
-                    *mcp_args,
+                    *tool_args,
+                    *(f"--deny-tool={operation}(state/{pattern})"
+                      for operation in ("read", "write") for pattern in patterns),
                     "-p", _refresh_prompt,
-                ],
+                ]
+
+            args = invocation(list(dict.fromkeys(
+                name + ("/**" if directory else "") for name, directory in state_entries
+            )))
+            if platform.system() == "Windows":
+                from subprocess import list2cmdline
+
+                launcher = Path(shutil.which(command[0]) or command[0])
+                batch = {".cmd", ".bat"}
+                limit = 8_000 if {launcher.suffix.lower(), launcher.resolve().suffix.lower()} & batch else 32_000
+
+                def command_length(argv: list[str]) -> int:
+                    return len(list2cmdline([str(launcher), *argv[1:]]).encode("utf-16-le")) // 2
+
+                if command_length(args) > limit:
+                    # Group by the shortest prefix whose single-segment glob does not match work.
+                    compact = {}
+                    for name, directory in state_entries:
+                        prefixes = (name[:end].rstrip("*") + "*" for end in range(1, len(name) + 1))
+                        prefix = next((p for p in prefixes if not fnmatchcase("work", p.lower())), name)
+                        compact[prefix + ("/**" if directory else "")] = None
+                    args = invocation(list(compact))
+                    if command_length(args) > limit:
+                        raise ValueError(f"Cannot protect non-Work State within the Windows command-line limit ({limit:,}).")
+            proc = run_bounded(
+                args,
                 timeout=background_agent_timeout,
                 deadline=self._background_agent_deadline,
                 cwd=str(_REPO_ROOT),
@@ -3029,6 +3146,30 @@ def _render_refresh_briefing(result: LoopResult, state_dir: Path) -> str:
         briefing._WORK_STATE_DIR, helpers._WORK_STATE_DIR = saved
 
 
+def _refresh_status(result: LoopResult, exit_code: int) -> tuple[str, list[str]]:
+    domains = dict.fromkeys((*_REQUIRED_REFRESH_DOMAINS, *result.domains_refreshed))
+    labels = {name: "messages" if name == "comms" else name for name in domains}
+    saved = [label for name, label in labels.items() if name in result.domains_refreshed]
+    missing = [label for name, label in labels.items() if name not in result.domains_refreshed]
+    missing.extend(result.failed_sources)
+    parts = [f"NOT SAVED: {', '.join(missing)}."] if missing else []
+    if exit_code and not missing:
+        parts.append("REFRESH FAILED.")
+    if saved:
+        parts.append(f"SAVED: {', '.join(saved)}.")
+    reasons = []
+    if exit_code:
+        reasons = [error for error in result.errors if _optional_error(error) is None]
+        if not reasons:
+            reasons = [warning for warning in result.warnings] or [
+                f"{provider}: failed" for provider in result.degraded_providers if _optional_provider(provider) is None
+            ]
+        if not reasons:
+            reasons = ["required Work data was not refreshed or is stale"]
+        parts.append(f"Reason: {' '.join('; '.join(reasons).split())}")
+    return " ".join(parts), reasons
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     """
     CLI entry point for the Work Operating Loop.
@@ -3079,7 +3220,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     result = loop.run()
     elapsed = time.monotonic() - t0
 
-    if mode == LoopMode.REFRESH and not loop._background_agent_writer_unverified:
+    link_note = live_note = ""
+    if mode == LoopMode.REFRESH and not (loop._refresh_policy_blocked or loop._background_agent_writer_unverified):
         try:
             import work.addon_question_link as link  # noqa: PLC0415
             link_note = link.refresh(_WORK_STATE_DIR)
@@ -3101,16 +3243,29 @@ def main(argv: Optional[list[str]] = None) -> int:
             result.failed_sources.append("work map")
             result.warnings.append(f"Work map and live data: not refreshed ({type(exc).__name__}: {exc})")
             live_note = ""
+    refresh_code = None
+    quiet_reasons = []
+    if mode == LoopMode.REFRESH:
+        refresh_code = _refresh_exit_code(result)
+        if not args.quiet or refresh_code:
+            status_line, reasons = _refresh_status(result, refresh_code)
+            if args.quiet:
+                quiet_reasons = reasons
+                print(status_line, file=sys.stderr)
+            else:
+                print(status_line, flush=True)
         if not args.quiet:
-            print(link_note)
+            if link_note:
+                print(link_note)
             if live_note:
                 print(live_note)
 
     if not args.quiet:
         providers_str = ", ".join(result.providers.names) or "none"
         stages_str = ", ".join(result.stages_completed) or "none"
+        status = "failed" if refresh_code else "complete"
         print(
-            f"Work loop ({mode.value}) complete — "
+            f"Work loop ({mode.value}) {status} — "
             f"stages: {stages_str} | "
             f"providers: {providers_str} | "
             f"elapsed: {elapsed:.1f}s"
@@ -3132,13 +3287,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(_render_refresh_briefing(result, _WORK_STATE_DIR))
     elif mode == LoopMode.REFRESH:
         for err in result.errors:
-            if _optional_error(err) is None:
+            if _optional_error(err) is None and err not in quiet_reasons:
                 print(f"⚠  {err}", file=sys.stderr)
-        for warning in _refresh_warnings(result) + [f"⚠  {note}" for note in result.warnings]:
+        for warning in _refresh_warnings(result) + [f"⚠  {note}" for note in result.warnings if note not in quiet_reasons]:
             print(warning, file=sys.stderr)
 
-    if mode == LoopMode.REFRESH:
-        return _refresh_exit_code(result)
+    if refresh_code is not None:
+        return refresh_code
     fatal_errors = [e for e in result.errors if not any(
         tag in e for tag in result.degraded_providers
     )]

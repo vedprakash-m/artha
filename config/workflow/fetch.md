@@ -25,7 +25,7 @@ Do not load `evidence_lake` or `reflect-history.md` at session start.
 - [ ] `briefing_format` and `hours_elapsed` are set (from preflight.md Steps 2–2b)
 - [ ] Read-only mode status is known
 
-**MANDATORY before Step 5: read `digest` from the `start` answer completely. It covers the Open Items.
+**Before Step 5: read `digest` completely if `start` returned it. It covers the Open Items.
 Then use these State Files, reading a file over 20 KB only where a digest entry touches it (search first):**
 - `state/health-check.md` — always
 - `state/memory.md` — always
@@ -33,7 +33,10 @@ Then use these State Files, reading a file over 20 KB only where a digest entry 
 - `state/calendar.md` — always (Tier A)
 - `state/goals.md` — always (Tier A)
 
-**Reading ZERO state files is a WORKFLOW VIOLATION. Briefings without state context are invalid.**
+If a read-only result has no digest, read registered Personal State Files you
+are allowed to read, including `state/open_items.md` and `state/health-check.md`.
+Name unavailable files and use only the returned or recorded evidence. Do not
+collect from MCP, call another model or write anything.
 
 **If ANY prerequisite is not met, STOP and complete it first.**
 
@@ -71,8 +74,8 @@ checkpoint, action proposal or skip marker.
 Outside a Catch-up run, use `--health --source ID` for local cached diagnosis. A connected diagnosis requires
 `--health --connected --source ID`; it uses the scoped, non-refreshing credential path
 and does not publish a health receipt.
-In read-only mode: Outlook and iCloud connectors will fail (network blocked) — log as
-`⚠️ Connector offline: [name] — network blocked in this environment (not an auth failure)`.
+In read-only mode, report Connector gaps from `start` or recorded Coverage.
+Do not probe Connectors or assume that the cause was a network block.
 Gmail fetch never refreshes credentials: an expired token is `credential_expired`.
 Writable preflight refreshes the bound Personal Gmail and Google Calendar grants; passive
 and connected read-only diagnosis never refresh. A refresh failure is `credential_refresh_failed`.
@@ -110,21 +113,13 @@ If a connector returns an error (not zero results — actual error):
 5. Log root-cause diagnosis to `~/.artha-local/audit.md`: `connector | error | diagnosis | action`.
 6. Never blind-retry the same failing call more than once without changing the approach.
 
-**Optional personal archive check (Personal Light mode).** Do this only if the
-private archive handler is installed and `private_overrides.personal_archive_root`
-is set. After either fetch route has finished, run the check once on the configured
-local host during full, writable Catch-up, even if remote fetches failed or returned
-no records.
-
-```bash
-PY scripts/stale_banner.py --coverage-line --check-mychronicles
-```
-
-This compares the local archive against its inventory and reports only aggregate
-counts. The owner-confirmed check records baseline changes and disappearances.
-`finish` composes the Briefing's Coverage line. If the handler is absent or
-unconfigured, or the run is cached or read-only, use
-`PY scripts/stale_banner.py --coverage-line` without the archive check.
+**Personal archive check (Personal Light mode).** Do not run this from the model.
+On a full writable Catch-up, `finish` checks the archive if the handler is installed
+and this computer is enrolled. It adds aggregate results to the archived Briefing,
+or says `archive check failed` if the check cannot complete. The check reads the
+encrypted baseline and local path inventory. It does not update the baseline,
+change enrollment, or run discovery or backfill. Cached and read-only runs do not
+check the archive.
 
 ### Step 4b — Tiered Context Loading
 

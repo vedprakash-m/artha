@@ -19,6 +19,63 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 from lib import connector_coverage as cc  # noqa: E402
 
 
+def test_archive_check_skips_absence_or_other_host_and_bounds_failure(tmp_path):
+    from lib.light_mode import host_id
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    binding = tmp_path / "mychronicles_enrollment.json"
+    binding.write_text(json.dumps({"host": host_id(), "enabled": True}), encoding="utf-8")
+    assert cc.check_personal_archive(tmp_path, tmp_path) is None
+    handler = scripts / "mychronicles.py"
+    handler.write_text(
+        "def catchup_coverage():\n    raise RuntimeError('synthetic archive error')\n", encoding="utf-8",
+    )
+    assert cc.check_personal_archive(tmp_path, tmp_path) == "archive check failed"
+    binding.write_text(json.dumps({"host": "unrelated", "enabled": True}), encoding="utf-8")
+    assert cc.check_personal_archive(tmp_path, tmp_path) is None
+    binding.write_text(json.dumps({"host": host_id(), "enabled": False}), encoding="utf-8")
+    assert cc.check_personal_archive(tmp_path, tmp_path) is None
+    binding.write_text(json.dumps({"host": host_id(), "enabled": True}), encoding="utf-8")
+    handler.write_text(
+        "def catchup_coverage():\n    import time\n    time.sleep(5)\n", encoding="utf-8",
+    )
+    assert cc.check_personal_archive(tmp_path, tmp_path, timeout=0.1) == "archive check failed"
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "malformed", "symlink", "unreadable"])
+def test_archive_check_reports_bad_enrollment(tmp_path, monkeypatch, damage):
+    import os
+
+    from lib.light_mode import host_id
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "mychronicles.py").write_text(
+        "def catchup_coverage():\n    return 'MyChronicles checked locally (fixture)'\n", encoding="utf-8",
+    )
+    binding = tmp_path / "mychronicles_enrollment.json"
+    assert cc.check_personal_archive(tmp_path, tmp_path) is None
+    valid = json.dumps({"enabled": True, "host": host_id()})
+    if damage == "symlink":
+        target = tmp_path / "target.json"
+        target.write_text(valid, encoding="utf-8")
+        binding.symlink_to(target)
+    elif damage == "unreadable":
+        binding.write_text(valid, encoding="utf-8")
+        real_open = os.open
+
+        def deny_binding(path, *args, **kwargs):
+            if path == binding:
+                raise PermissionError("synthetic unreadable enrollment")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", deny_binding)
+    else:
+        binding.write_text("{" if damage == "corrupt" else '{"enabled": true}', encoding="utf-8")
+    assert cc.check_personal_archive(tmp_path, tmp_path) == "archive check failed"
+
+
 @pytest.fixture(autouse=True)
 def _machine_local_fences(tmp_path, monkeypatch):
     monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path / "local"))

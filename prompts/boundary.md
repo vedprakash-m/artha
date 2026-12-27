@@ -5,137 +5,87 @@ priority: P1
 sensitivity: standard
 last_updated: 2030-01-01
 ---
-# Work-Life Boundary Domain Prompt
+# Personal Boundaries Domain Prompt
 
-> **FR-14 · Work-Life Balance Intelligence**
-> Ref: PRD FR-14, TS §4, UX §14, OQ-4
+> **FR-14: Personal boundaries and Work separation**
 
 ## Purpose
 
-Detect work encroachment on personal time. Monitor email timestamp patterns for
-after-hours and weekend work signals. Surface boundary data in weekly summaries.
-Support the configured protected family time goal, if any; use `private_overrides.boundary_protected_family_hours`
-in the profile when set (positive number of hours per week). Absent or empty: report observed time without a target.
-
-This is a **passive signal domain** — it does not process inbound emails for
-content. It analyzes the *metadata* (timestamps, senders) of emails sent/received
-outside configured work hours.
-
-**Work hours**: as defined in user_profile.yaml → system.work_hours (OQ-4). Weekends are always
-personal time.
-
----
+Help the user protect personal time using admitted Personal calendar evidence
+or the user's own notes. Compare measured family time with
+`private_overrides.boundary_protected_family_hours` when it is set to a positive
+number of hours per week. If unset, report measured time without a target.
+Never infer Work activity from missing Personal data.
 
 ## Sender Signatures (route here)
 
-- **This domain does NOT route by sender.** It processes metadata from ALL emails.
-- Triggered automatically during weekly summary generation.
-- On-demand: `/domain boundary` at any time.
-
----
+Do not route by Work sender or scan mail for after-hours activity. Use this
+prompt only for an enabled Personal Boundary request or admitted signals.
 
 ## Signal Detection Rules
 
-### After-Hours Signals (Monday–Friday, outside 08:00–18:00 in the time zone from `location.timezone`, UTC when unset)
-1. **Emails sent** from work account(s) after 18:00 or before 08:00
-   - Note: 18:00–18:30 is buffer — not counted as a violation
-   - 21:00+ is "late night" — higher weight
-2. **Work calendar events** scheduled outside work hours
-   - Exception: "commute" and "personal" tagged events
-3. **Replies to work threads** during the configured family dinner window
-   (`private_overrides.boundary_dinner_window` in the profile, `HH:MM-HH:MM` in 24-hour local time).
-   Absent or empty: skip only this signal;
-   keep all other boundary signals.
+Use confirmed Personal calendar blocks and user-reported boundary concerns.
+Count blocks explicitly marked as family time or tagged with a household
+member. Include other blocks only when the calendar or the user confirms they
+were reserved for family time. Do not assume that evenings, weekends or
+unlabelled Personal events were family time.
 
-### Weekend Signals (Saturday–Sunday)
-1. Work emails sent on Saturday or Sunday
-2. Work calendar events on Saturday or Sunday
-3. Multi-message work threads started on weekends
+When `private_overrides.boundary_dinner_window` specifies local time as
+`HH:MM-HH:MM`, identify confirmed family blocks or Personal scheduling conflicts
+that overlap it. If unset, omit the dinner comparison. An empty dinner window
+on the calendar does not show that anyone worked.
 
-### Family Time Signals (positive detection)
-1. Calendar events tagged with family members (spouse, children — as defined in §1)
-2. Events on personal calendar outside work hours (not work-related)
-3. Estimated from calendar blocks ≥ 1 hour involving family
+Do not read Work mail, Work calendars, Teams messages, `state/work/`, Work
+MCP sources or the Work bridge file from Personal Catch-up.
 
----
+The separate `day` view can read the validated Work aggregate in
+`state/bridge/work_load_pulse.json`. It reports meeting load and boundary score,
+with an after-hours count or low-focus warning when applicable. Missing or
+invalid data is unavailable, not zero. Do not run that view or copy its Work
+output into Personal Catch-up.
 
 ## Extraction Rules
 
-For each weekly boundary analysis:
-
-1. **After-hours email count**: work emails sent Mon–Fri outside 08:00–18:00
-2. **Late-night count**: work emails sent after 21:00 any day
-3. **Weekend work count**: work emails sent or received Sat/Sun
-4. **Weekend calendar events**: work-tagged events on weekends
-5. **Family time estimate**: calendar blocks with family members or personal
-6. **Work-encroachment score**: computed score 0–10 (see formula below)
-
-**Score formula:**
-```
-score = (after_hours_count * 1) + 
-        (late_night_count * 2) + 
-        (weekend_work_count * 1.5) + 
-        (weekend_calendar_events * 2)
-```
-Score interpretation: 0 = healthy | 1–3 = mild | 4–6 = moderate | 7+ = alert
-
----
+Record confirmed Personal blocks, their dates and sources. Sum the duration
+of qualifying family blocks without double-counting overlap. Label that total
+as recorded calendar time, not proof of attendance. Compare it with the weekly
+goal only when the total and target are both known. If a value cannot be
+computed, say `not measured`; do not substitute zero for missing data.
 
 ## Alert Thresholds
 
-🔴 **CRITICAL**: None in this domain (work-life balance never an emergency)
-
-🟠 **URGENT**:
-- Work-encroachment score ≥ 7 in a single week
-- ≥ 5 late-night sends (after 21:00) in a single week
-- ≥ 3 consecutive weeks with score ≥ 4 (persistent pattern)
-
-🟡 **STANDARD**:
-- Work-encroachment score 4–6
-- Estimated protected family time below 80% of the configured weekly goal, when nonempty
-- First occurrence of work email sent on a major family holiday
-
-🔵 **INFORMATIONAL**: Weekly check-in during summary — total score, trend vs. prior 4 weeks
-
----
+Surface a verified Personal conflict or user-reported concern with its next
+step. Note recorded family time below 80% of the configured weekly goal only
+when enough Personal calendar evidence supports the comparison. Do not alert
+on an unmeasured value or apply Work thresholds.
 
 ## State File Update Protocol
 
-Read `state/boundary.md` first. Then:
-1. Update `current_week` block with this week's metrics
-2. Append a row to `Weekly Trend` table (keep rolling 8 weeks)
-3. Add any notable context to `Notes` (crunch period, project launch, etc.)
+Use the registered `state/boundary.md` and the authorized Personal State File
+writer for confirmed Personal changes. Update the `current_week` summary and
+add or update one row per week in `Weekly Trend`; keep eight weeks visible.
 
----
+| Week | Recorded family time | Weekly goal | Dinner window observations |
+|---|---|---|---|
+| Week starting date | Hours or not measured | Hours or not configured | Confirmed observations, not measured, or not configured |
+
+Do not create or update Work metrics or copy Work aggregate data into Personal
+State. A read-only Catch-up writes nothing.
 
 ## Briefing Contribution
 
-**In daily briefings:** NO contribution unless score ≥ 7 or persistent pattern alert.
-
-**In weekly summaries:** Always report, even if score is 0.
-
-```
-### Work-Life Boundary
-Work-encroachment score: [N]/10 ([healthy/mild/moderate/alert])
-After-hours activity: [N] emails | Late-night: [N] | Weekend work: [N] events
-Family time (est.): [N] hrs | [⬆ improving / → stable / ⬇ declining]
-```
-
-If alert: add to 🟠 URGENT section with specific pattern observed.
-
----
+When admitted Personal evidence gives the user something to act on, name the
+commitment, confirmed date and next step. Otherwise omit this section rather
+than showing synthetic totals or a healthy score.
 
 ## Weekly Summary Contribution
 
-Format for weekly summary: include a paragraph analyzing the work-life balance
-week. Note patterns, deviations from norms, and any goal-relevant observations.
-Cross-reference the configured protected family time goal in `state/goals.md`, if present.
-
----
+Write a short paragraph summarizing the week's recorded family time, its
+comparison with the configured goal, and any verified dinner-window or other
+Personal scheduling conflict. Compare with earlier weeks only when observations
+are comparable. If a value or trend cannot be computed, say `not measured`.
+Cross-reference the protected family time Goal in `state/goals.md` if present.
 
 ## PII Allowlist
 
-```
-## PII Allowlist
-# No PII patterns to allowlist — this domain processes metadata only
-```
+No additional PII patterns are allowlisted for this Domain.

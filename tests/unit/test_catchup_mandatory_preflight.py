@@ -114,6 +114,14 @@ def test_finish_retries_same_run_after_device_policy_is_restored(workspace, monk
     from lib import briefing_archive
 
     root, profile = workspace
+    from lib.light_mode import host_id
+    catchup._local().mkdir(parents=True, exist_ok=True)
+    (catchup._local() / "mychronicles_enrollment.json").write_text(
+        json.dumps({"enabled": True, "host": host_id()}), encoding="utf-8",
+    )
+    (root / "scripts/mychronicles.py").write_text(
+        "def catchup_coverage():\n    return 'MyChronicles checked locally (synthetic)'\n", encoding="utf-8",
+    )
     finished_profile = profile.read_bytes()
     result = catchup.start()
     assert result["outcome"] == "ready", result
@@ -146,6 +154,7 @@ def test_finish_retries_same_run_after_device_policy_is_restored(workspace, monk
     completed = catchup.finish(run_id=run_id, briefing=str(draft))
     assert completed["outcome"] == "completed", completed
     assert "Review the weekly goals." in completed["text"]
+    assert "MyChronicles checked locally (synthetic)" in completed["text"]
     assert checkpoint.current_run() is None
 
 

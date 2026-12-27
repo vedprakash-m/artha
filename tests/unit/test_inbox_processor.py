@@ -156,6 +156,19 @@ class TestPIIRejection:
 # ---------------------------------------------------------------------------
 
 class TestDomainRouting:
+    def test_personal_inbox_holds_work_without_reading_it(self, tmp_path, monkeypatch):
+        path = tmp_path / "inbox" / "work" / "note.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("synthetic work", encoding="utf-8")
+        reader = Path.read_bytes
+        def guarded_read(target):
+            assert target != path
+            return reader(target)
+        monkeypatch.setattr(Path, "read_bytes", guarded_read)
+        processor = ip.InboxProcessor(tmp_path, None, dry_run=True)
+        stats = processor.process_all()
+        assert stats["held_work"] == 1 and stats["failed"] == 0 and path.exists()
+
     @pytest.mark.parametrize("folder,expected_domain", [
         ("finance",  "finance"),
         ("health",   "health"),
