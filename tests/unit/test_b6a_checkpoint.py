@@ -468,6 +468,16 @@ def test_checkpoint_validation_and_publication_fail_closed(progress, monkeypatch
     monkeypatch.setattr(module, "_write_atomic", lambda *_a, **_kw: type("Result", (), {"success": False})())
     with pytest.raises(module.PipelineCheckpointUnavailable, match="published"):
         module._publish_pipeline_record(path, record)
+    monkeypatch.setattr(module, "_write_atomic", lambda *_a, **_kw: type("Result", (), {
+        "success": False, "native_status": 0xC0000022, "failure_step": "rename",
+    })())
+    with pytest.raises(module.PipelineCheckpointUnavailable, match=r"published \(rename, 0xc0000022\)$"):
+        module._publish_pipeline_record(path, record)
+    monkeypatch.setattr(module, "_write_atomic", lambda *_a, **_kw: type("Result", (), {
+        "success": False, "failure_step": "staging",
+    })())
+    with pytest.raises(module.PipelineCheckpointUnavailable, match=r"published \(staging\)$"):
+        module._publish_pipeline_record(path, record)
     monkeypatch.setattr(module, "_write_atomic",
                         lambda target, _content, **kw: original(target, "different", **kw))
     with pytest.raises(module.PipelineCheckpointUnavailable, match="readback"):

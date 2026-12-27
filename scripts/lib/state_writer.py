@@ -90,6 +90,25 @@ class _PublicationUncertain(RuntimeError):
     """A replace reported failure but its outcome could not be verified as uncommitted."""
 
 
+class _NativeRenameRefused(RuntimeError):
+    def __init__(self, status: int, reason: str) -> None:
+        self.status = status & 0xFFFFFFFF
+        super().__init__(f"{reason} (0x{self.status:08x})")
+
+
+def _native_failure_status(exc: BaseException) -> int | None:
+    status = exc.status if isinstance(exc, _NativeRenameRefused) else getattr(exc, "winerror", None)
+    if isinstance(status, int):
+        return status & 0xFFFFFFFF
+    from catchup_core.quarantine_fs_windows import QuarantineFilesystemError
+
+    if isinstance(exc, QuarantineFilesystemError):
+        match = re.search(r"\(NTSTATUS 0x([0-9a-f]{8})\)$", str(exc))
+        if match:
+            return int(match[1], 16)
+    return None
+
+
 @dataclass(frozen=True)
 class HandoffAdmission:
     manifest_revision: str
@@ -631,6 +650,8 @@ class WriteResult:
     middleware_log: list[str] = field(default_factory=list)
     uncertain: bool = False
     conflicts_after_write: list[str] = field(default_factory=list)
+    native_status: int | None = None
+    failure_step: str | None = None
 
 
 def _write_unfenced(
@@ -1289,9 +1310,10 @@ def write_atomic(
     """
     result = WriteResult(path=path, success=False)
     published = False
-    path.parent.mkdir(parents=True, exist_ok=True)
     staging_root = Path(managed_staging_root) if managed_staging_root else None
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        expected_destination = _read_bytes_and_token(path) if os.name == "nt" else None
         expected_digest = hashlib.sha256(content.encode("utf-8")).digest()
         _cleanup_stale_atomic_directories(
             path.parent.absolute(), staging_root
@@ -1307,13 +1329,14 @@ def write_atomic(
         private_dir = _new_private_atomic_directory(
             path.parent.absolute(), managed_staging_root=staging_root
         )
+        fd, tmp_path_str = tempfile.mkstemp(dir=private_dir, prefix=".body-", suffix=".tmp")
     except Exception as exc:
+        result.failure_step = "staging"
+        result.native_status = _native_failure_status(exc)
         result.middleware_log.append(f"ERROR during atomic staging: {exc}")
         return result
-    fd, tmp_path_str = tempfile.mkstemp(
-        dir=private_dir, prefix=".body-", suffix=".tmp"
-    )
     held_temp = None
+    step = "staging"
     try:
         temp_identity = os.fstat(fd)
         if os.name != "nt":
@@ -1341,6 +1364,7 @@ def write_atomic(
                 fh.flush()
                 os.fsync(fh.fileno())
         if precommit is not None and not precommit():
+            result.failure_step = step
             result.middleware_log.append(
                 "REFUSED: precommit gate denied atomic publication"
             )
@@ -1351,18 +1375,29 @@ def write_atomic(
                 except OSError:
                     pass
             return result
-        if verify_before_replace is not None:
-            verify_before_replace()
-        if not temp_matches_handle():
-            raise ValueError("temporary path changed before replace")
+        step = "rename"
+
+        def verify_attempt() -> None:
+            if verify_before_replace is not None:
+                verify_before_replace()
+            if not temp_matches_handle() or (
+                expected_destination is not None and _read_bytes_and_token(path) != expected_destination
+            ):
+                raise StateWriteConflict("Atomic publication target or temporary path changed before replace")
+
+        if os.name != "nt":
+            verify_attempt()
+
         _publish_private_temp(
             tmp_path_str,
             path,
             refuse_existing=refuse_existing,
             expected_destination_identity=expected_destination_identity,
             durable=durable,
+            before_attempt=verify_attempt,
         )
         published = True
+        step = "readback"
         destination_fd = os.open(
             path,
             os.O_RDONLY
@@ -1389,8 +1424,12 @@ def write_atomic(
             finally:
                 os.close(directory)
     except Exception as exc:  # noqa: BLE001
+        result.failure_step = "readback" if isinstance(exc, _PublicationUncertain) else step
         result.middleware_log.append(f"ERROR during atomic write: {exc}")
-        if published:
+        result.native_status = _native_failure_status(exc.__cause__ or exc) if isinstance(
+            exc, _PublicationUncertain
+        ) else _native_failure_status(exc)
+        if published or isinstance(exc, _PublicationUncertain):
             result.uncertain = True
         if fd >= 0:
             try:
@@ -1527,6 +1566,7 @@ def _publish_private_temp(
     refuse_existing: bool,
     expected_destination_identity: Any | None = None,
     durable: bool = False,
+    before_attempt: Callable[[], None] | None = None,
 ) -> None:
     if os.name == "nt":
         _publish_private_temp_windows(
@@ -1535,6 +1575,7 @@ def _publish_private_temp(
             replace_existing=not refuse_existing,
             expected_destination_identity=expected_destination_identity,
             durable=durable,
+            before_attempt=before_attempt,
         )
         return
     if refuse_existing:
@@ -1552,6 +1593,7 @@ def _publish_private_temp_windows(
     replace_existing: bool,
     expected_destination_identity: Any | None = None,
     durable: bool = False,
+    before_attempt: Callable[[], None] | None = None,
 ) -> None:
     from catchup_core.quarantine_fs_windows import (
         WindowsQuarantineDirectory,
@@ -1587,16 +1629,45 @@ def _publish_private_temp_windows(
                     ctypes.addressof(info) + offset, encoded, len(encoded)
                 )
                 io_status = _IoStatusBlock()
-                status = staged._native.ntdll.NtSetInformationFile(
-                    staged.handle,
-                    ctypes.byref(io_status),
-                    buffer,
-                    len(buffer),
-                    staged._native.FILE_RENAME_INFO,
-                )
-                staged._native.check_nt(status, "handle-relative publication")
+                def rename() -> int:
+                    return staged._native.ntdll.NtSetInformationFile(
+                        staged.handle,
+                        ctypes.byref(io_status),
+                        buffer,
+                        len(buffer),
+                        staged._native.FILE_RENAME_INFO,
+                    )
+
+                status = rename() if before_attempt is None else _retry_windows_rename(rename, before_attempt)
+                if status < 0:
+                    raise _NativeRenameRefused(status, "handle-relative publication refused")
                 if durable:
-                    staged.flush()
+                    try:
+                        staged.flush()
+                    except Exception as exc:
+                        raise _PublicationUncertain("native rename succeeded but flush failed") from exc
+
+
+def _replace_backoff(attempt: int) -> float:
+    return min(_REPLACE_BACKOFF * (2 ** attempt), _REPLACE_MAX_BACKOFF)
+
+
+def _retry_windows_rename(rename: Callable[[], int], verify: Callable[[], None]) -> int:
+    """Retry only explicit pre-rename access or sharing failures."""
+    status = 0
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            verify()
+        except (OSError, ValueError, RuntimeError) as exc:
+            if not attempt:
+                raise
+            raise _NativeRenameRefused(status, "handle-relative retry could not verify the original target") from exc
+        status = rename()
+        if status & 0xFFFFFFFF not in {0xC0000022, 0xC0000043, 0xC0000056}:
+            return status
+        if attempt + 1 < _REPLACE_ATTEMPTS:
+            time.sleep(_replace_backoff(attempt))
+    return status
 
 
 def _destination_directory_identity(path: Path) -> Any | None:
@@ -1811,7 +1882,7 @@ def _replace_with_retry(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("State File publication deadline expired") from exc
-            time.sleep(min(_REPLACE_BACKOFF * (2 ** attempt), _REPLACE_MAX_BACKOFF, remaining))
+            time.sleep(min(_replace_backoff(attempt), remaining))
 
 
 def _fsync_directory(path: Path) -> None:

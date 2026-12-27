@@ -37,7 +37,9 @@ def test_health_check_updates_are_held_during_pending_publication_then_write_nor
 ):
     import handoff
     import lib.state_writer as state_writer
+    from lib.write_refusals import list_refusals
 
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path / "local"))
     root = tmp_path / "workspace"
     target = root / "state" / "health-check.md"
     target.parent.mkdir(parents=True)
@@ -65,6 +67,7 @@ def test_health_check_updates_are_held_during_pending_publication_then_write_nor
     writer = getattr(upgrade, writer_name)
     with pytest.raises(StateWriteConflict, match="run authority"):
         writer(*args)
+    assert list(list_refusals()) == [target.absolute().as_posix()]
     assert target.read_text(encoding="utf-8") == original
 
     manifest = root / "state" / ".handoff.json"

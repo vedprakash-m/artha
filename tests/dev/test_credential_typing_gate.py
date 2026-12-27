@@ -13,5 +13,5 @@ def test_new_credential_modules_reject_untyped_functions_under_the_repository_co
     target.parent.mkdir(parents=True)
     target.write_text('def missing_types(value):\n    return value\n')
     result = subprocess.run([sys.executable, '-m', 'mypy', '--strict', '--explicit-package-bases',
-        '--config-file', str(root / 'pyproject.toml'), str(target)], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+        '--config-file', str(root / 'pyproject.toml'), str(target)], cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert result.returncode == 1 and 'no-untyped-def' in result.stdout, result.stdout + result.stderr

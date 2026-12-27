@@ -379,15 +379,24 @@ def _publish_pipeline_record(path: Path, record: dict[str, Any]) -> dict[str, An
     record = _validate_pipeline_record(record)
     serialized = json.dumps(record, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     result = _write_atomic(path, serialized, durable=True)
+    step = getattr(result, "failure_step", None)
+    native_status = getattr(result, "native_status", None)
+    diagnostics = ", ".join(value for value in (
+        step if step in {"staging", "rename", "readback"} else None,
+        f"0x{native_status:08x}" if native_status is not None else None,
+    ) if value is not None)
+    detail = f" ({diagnostics})" if diagnostics else ""
     if getattr(result, "uncertain", False):
-        raise PipelineCheckpointUncertain("Pipeline progress publication outcome is uncertain")
+        raise PipelineCheckpointUncertain(f"Pipeline progress publication outcome is uncertain{detail}")
     if not result.success:
-        raise PipelineCheckpointUnavailable("Pipeline progress could not be published")
+        raise PipelineCheckpointUnavailable(f"Pipeline progress could not be published{detail}")
     try:
         if path.read_text(encoding="utf-8") != serialized:
-            raise PipelineCheckpointUnavailable("Pipeline progress readback changed")
+            raise PipelineCheckpointUnavailable("Pipeline progress readback changed (readback)")
     except OSError as exc:
-        raise PipelineCheckpointUnavailable("Pipeline progress could not be read back") from exc
+        status = getattr(exc, "winerror", None)
+        native = f", 0x{status & 0xFFFFFFFF:08x}" if isinstance(status, int) else ""
+        raise PipelineCheckpointUnavailable(f"Pipeline progress could not be read back (readback{native})") from exc
     return copy.deepcopy(record)
 
 

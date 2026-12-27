@@ -159,6 +159,78 @@ class TestWriteResult:
 
 
 class TestWriteAtomic:
+    @pytest.mark.parametrize("status,expected_calls", [
+        (0xC0000043, 2), (0xC0000022, 2), (0xC0000056, 2), (0xC0000034, 1), (0, 1),
+    ])
+    def test_native_rename_retries_only_explicit_precommit_statuses(self, monkeypatch, status, expected_calls):
+        from lib import state_writer
+
+        calls = []
+
+        def native_rename():
+            first_attempt = status not in calls
+            calls.append(status)
+            return status if first_attempt else 0
+
+        monkeypatch.setattr(state_writer.time, "sleep", lambda _seconds: calls.append("wait"))
+        result = state_writer._retry_windows_rename(native_rename, lambda: calls.append("verify"))
+        assert result == (0 if expected_calls == 2 else status)
+        assert calls == (["verify", status, "wait", "verify", status] if expected_calls == 2 else ["verify", status])
+
+    def test_native_rename_retains_access_denied_when_retry_budget_is_exhausted(self, monkeypatch):
+        from lib import state_writer
+
+        calls = []
+        monkeypatch.setattr(state_writer.time, "sleep", lambda _seconds: None)
+
+        def deny():
+            calls.append(None)
+            return 0xC0000022
+
+        assert state_writer._retry_windows_rename(deny, lambda: None) == 0xC0000022
+        assert len(calls) == state_writer._REPLACE_ATTEMPTS
+
+    def test_native_rename_does_not_retry_after_original_changes(self, monkeypatch):
+        from lib import state_writer
+
+        calls = []
+
+        def rename():
+            calls.append("rename")
+            return 0xC0000056
+
+        def verify():
+            if calls:
+                raise StateWriteConflict("new destination")
+
+        monkeypatch.setattr(state_writer.time, "sleep", lambda _seconds: calls.append("wait"))
+        with pytest.raises(state_writer._NativeRenameRefused, match=r"\(0xc0000056\)$"):
+            state_writer._retry_windows_rename(rename, verify)
+        assert calls == ["rename", "wait"]
+
+    @pytest.mark.skipif(os.name != "nt", reason="requires native Windows file sharing")
+    @pytest.mark.parametrize("change", [None, "bytes", "identity"])
+    def test_atomic_checkpoint_retries_while_reader_denies_delete_sharing(self, tmp_path, monkeypatch, change):
+        from lib import state_writer
+
+        target = tmp_path / "pipeline-checkpoint.json"
+        target.write_text("old", encoding="utf-8")
+        attempts = []
+        with target.open("rb") as reader:
+            def release(_seconds):
+                attempts.append(reader.read())
+                reader.close()
+                if change:
+                    replacement = target.with_name("replacement.json")
+                    replacement.write_text("other" if change == "bytes" else "old", encoding="utf-8")
+                    os.replace(replacement, target)
+
+            monkeypatch.setattr(state_writer.time, "sleep", release)
+            result = write_atomic(target, "new", durable=True)
+        assert result.success is (change is None), result.middleware_log
+        assert attempts == [b"old"]
+        assert target.read_bytes() == {None: b"new", "bytes": b"other", "identity": b"old"}[change]
+
     def test_creates_file(self, tmp_path):
         target = tmp_path / "checkpoint.json"
         result = write_atomic(target, '{"step": 1}')

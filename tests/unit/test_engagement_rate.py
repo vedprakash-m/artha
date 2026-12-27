@@ -155,10 +155,11 @@ class TestAppendCatchUpRun:
 class TestHealthCheckWriterCLIFlags:
     """Smoke test: new CLI flags are accepted without error."""
 
-    def test_new_flags_parsed_without_error(self, tmp_path):
+    def test_new_flags_parsed_without_error(self, tmp_path, monkeypatch):
         """health_check_writer.main() accepts all new engagement flags."""
         import health_check_writer
 
+        monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path / "local"))
         mock_hc = tmp_path / "health-check.md"
         mock_hc.write_text("---\ncatch_up_count: 5\n---\n# Health Check\n")
         mock_runs = tmp_path / "catch_up_runs.yaml"

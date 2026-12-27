@@ -56,8 +56,6 @@ def test_local_incident_tracker_name_extends_the_generic_pattern(tmp_path, monke
 
 @pytest.mark.parametrize("override", [None, "not-a-list", [], ["", "  ", None, 7]])
 def test_missing_or_malformed_override_does_not_weaken_guards(monkeypatch, override):
-    import importlib
-
     from lib import context_guard, private_overrides
 
     monkeypatch.setattr(private_overrides, "private_override",
@@ -66,8 +64,9 @@ def test_missing_or_malformed_override_does_not_weaken_guards(monkeypatch, overr
     pattern = re.compile(rf"\b(?:{private_overrides.incident_pattern()})-?\d{{6,}}\b", re.IGNORECASE)
     assert pattern.search("see INC-123456")
     assert not pattern.search("order 123456")
-    guard = importlib.reload(context_guard)
-    assert guard.classify_context("see INC-123456").tier == guard.ContextTier.SCOPED
+    scrub_result = context_guard.ScrubResult
+    assert context_guard.classify_context("see INC-123456").tier == context_guard.ContextTier.SCOPED
+    assert isinstance(context_guard.ContextScrubber().scrub("hello"), scrub_result)
 
 
 @pytest.mark.parametrize("overrides,prefix,annotation", [
