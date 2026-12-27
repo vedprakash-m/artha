@@ -66,6 +66,7 @@ def test_child_probes_before_running_the_isolated_runner(tmp_path, monkeypatch):
         calls.append(argv)
         assert kwargs["stdout"] is kwargs["stderr"]
         assert kwargs["check"] is False
+        assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
         return SimpleNamespace(returncode=3)
 
     monkeypatch.setattr(launcher.subprocess, "run", run)
@@ -114,6 +115,19 @@ def test_windows_ci_uses_mandatory_launcher_not_a_diagnostic_or_skip():
     assert "tests/dev/test_windows_contract_launcher.py" in run["run"]
     assert run.get("continue-on-error", False) is False
     assert not any("owner-probe" in step.get("run", "") for step in steps)
+
+
+def test_nightly_windows_never_runs_pytest_with_default_admin_owner():
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["windows-full-unit"]["steps"]
+    for name in ("Run full tracked Windows suite", "Refresh Windows .test_durations"):
+        step = next(step for step in steps if step.get("name", "").startswith(name))
+        assert "tools/run_windows_contracts.py" in step["run"]
+        assert "tools/run_tests_isolated.py" not in step["run"]
+        assert not step.get("continue-on-error", False)
+    artifact = next(step["with"] for step in steps if step.get("with", {}).get("name") == "windows-test-durations")
+    assert artifact["path"] == ".test_durations"
+    assert artifact["include-hidden-files"] is True and artifact["if-no-files-found"] == "error"
 
 
 def test_windows_contract_list_pins_rss_homeassistant_and_pipeline():

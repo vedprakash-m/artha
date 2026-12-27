@@ -226,7 +226,7 @@ def publication(wall):
     git(root.parent, "init", "-q", "--bare", str(remote))
     git(public, "remote", "add", "origin", str(remote))
     (root / "docs").mkdir(exist_ok=True)
-    (root / "docs/a.md").write_text("original\n")
+    (root / "docs/a.md").write_text("original\n", encoding="utf-8", newline="\n")
     (root / "public-files.txt").write_text("docs/a.md " + hashlib.sha256(b"original\n").hexdigest() + "\n")
     git(root, "add", "docs/a.md", "public-files.txt")
     git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "approved")
@@ -242,7 +242,7 @@ def test_publisher_refuses_unlisted_missing_forbidden_and_dirty(publication):
         with pytest.raises(ValueError, match="forbidden|missing|wildcards|uncommitted"):
             tool.publish(root, public, root.parent / "export")
     (root / "public-files.txt").write_text("docs/a.md " + sha + "\n")
-    (root / "docs/a.md").write_text("dirty\n")
+    (root / "docs/a.md").write_text("dirty\n", encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="uncommitted"):
         tool.publish(root, public, root.parent / "export")
 
@@ -256,7 +256,7 @@ def test_publisher_preview_digest_mismatch_and_single_commit(publication, capsys
     assert "original" in capsys.readouterr().out
     assert (export / "docs/a.md").read_text() == "original\n"
     assert git(public, "rev-list", "--all", "--count").stdout.strip() == "0"
-    (root / "docs/a.md").write_text("changed\n")
+    (root / "docs/a.md").write_text("changed\n", encoding="utf-8", newline="\n")
     (root / "public-files.txt").write_text("docs/a.md " + hashlib.sha256(b"changed\n").hexdigest() + "\n")
     git(root, "add", "docs/a.md", "public-files.txt")
     git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "change")
@@ -376,7 +376,7 @@ def test_publisher_requires_owner_terminal_and_typed_digest(publication, monkeyp
 
 def test_pins_block_content_change_until_reapproved(publication):
     root, public, _, _ = publication
-    (root / "docs/a.md").write_text("changed\n")
+    (root / "docs/a.md").write_text("changed\n", encoding="utf-8", newline="\n")
     git(root, "add", "docs/a.md")
     git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "changed without pin")
     with pytest.raises(ValueError, match="SHA-256"):
@@ -406,7 +406,7 @@ def test_public_first_publication_requires_zero_commits_and_later_exact_head(pub
     receipt(root.parent / "export", digest)
     tool.publish(root, public, root.parent / "export", approve=digest)
     first = git(public, "rev-parse", "HEAD").stdout.strip()
-    (root / "docs/a.md").write_text("second\n")
+    (root / "docs/a.md").write_text("second\n", encoding="utf-8", newline="\n")
     (root / "public-files.txt").write_text("docs/a.md " + hashlib.sha256(b"second\n").hexdigest() + "\n")
     git(root, "add", "docs/a.md", "public-files.txt")
     git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "second")
@@ -422,7 +422,7 @@ def test_public_first_publication_requires_zero_commits_and_later_exact_head(pub
 def test_public_tree_modes_deletions_and_extra_files(publication, monkeypatch):
     root, public, _, _ = publication
     tool = publisher()
-    (root / "docs/run").write_text("run\n")
+    (root / "docs/run").write_text("run\n", encoding="utf-8", newline="\n")
     (root / "public-files.txt").write_text(
         "docs/a.md " + hashlib.sha256(b"original\n").hexdigest() + "\n"
         "docs/run " + hashlib.sha256(b"run\n").hexdigest() + " 100755\n")
@@ -488,7 +488,7 @@ def test_normalized_words_and_gitignore_mapping(publication, monkeypatch):
     root, public, _, _ = publication
     tool = publisher()
     for index, text in enumerate(("Mira-Quill", "Mira_Quill", "Mira.Quill", "Mira\nQuill", "Ｍｉｒａ Ｑｕｉｌｌ")):
-        (root / "docs/a.md").write_text(text + "\n")
+        (root / "docs/a.md").write_text(text + "\n", encoding="utf-8", newline="\n")
         (root / "public-files.txt").write_text("docs/a.md " + hashlib.sha256((text + "\n").encode()).hexdigest() + "\n")
         git(root, "add", "docs/a.md", "public-files.txt")
         git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "variant")
@@ -496,7 +496,7 @@ def test_normalized_words_and_gitignore_mapping(publication, monkeypatch):
         with pytest.raises(ValueError, match="M3"):
             tool.publish(root, public, export)
         assert not export.exists()
-    (root / "public.gitignore").write_text("state/\n")
+    (root / "public.gitignore").write_text("state/\n", encoding="utf-8", newline="\n")
     (root / "public-files.txt").write_text("public.gitignore " + hashlib.sha256(b"state/\n").hexdigest() + "\n")
     git(root, "add", "public.gitignore", "public-files.txt")
     git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "generic")

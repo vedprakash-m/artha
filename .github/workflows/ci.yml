@@ -563,6 +563,7 @@ jobs:
             -m "not slow and not scale" -q --tb=short --durations=25 -n auto `
             --cov=catchup_core.quarantine_fs_windows --cov=catchup_core.storage_adoption --cov-branch `
             --splitting-algorithm least_duration --splits 5 --group ${{ matrix.shard }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $manifest = @{
             commit = "${{ github.sha }}"
             run_id = "${{ github.run_id }}"

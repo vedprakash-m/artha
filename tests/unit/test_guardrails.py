@@ -156,7 +156,16 @@ class TestVaultAccessGuardrail:
         state_dir.mkdir(parents=True)
         (state_dir / "work-career.md").write_text("", encoding="utf-8")
         monkeypatch.setitem(vault._config, "ARTHA_DIR", tmp_path)
-        monkeypatch.setattr(vault, "_load_sensitive_domains", lambda: ["work-career"])
+        from lib import config_loader
+
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "domain_registry.yaml").write_text(
+            "domains:\n  work-career:\n    state_file: state/work/work-career.md.age\n"
+            "    requires_vault: true\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(config_loader, "get_config", lambda: {"CONFIG_DIR": str(config)})
         out = VaultAccessGuardrail().check(
             {}, str(state_dir / "work-career.md")
         )

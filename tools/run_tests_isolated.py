@@ -524,7 +524,8 @@ def normalize_coverage_xml(report: Path, checkout: Path, origin: Path) -> int:
     if not sources:
         raise ValueError(f"coverage XML has no sources: {report}")
     windows = PureWindowsPath(str(checkout)).is_absolute()
-    source_root = PureWindowsPath(str(checkout)) if windows else checkout.resolve()
+    source_root = (PureWindowsPath(str(checkout.resolve())) if os.name == "nt"
+                   else PureWindowsPath(str(checkout)) if windows else checkout.resolve())
     replacements = []
     for source in sources:
         if not source.text or not source.text.strip():
@@ -532,7 +533,9 @@ def normalize_coverage_xml(report: Path, checkout: Path, origin: Path) -> int:
         path = PureWindowsPath(source.text) if windows else Path(source.text)
         if not path.is_absolute():
             path = source_root / path
-        if not windows:
+        if windows and os.name == "nt":
+            path = PureWindowsPath(str(Path(path).resolve()))
+        elif not windows:
             path = path.resolve()
         relative = path.relative_to(source_root)
         if ".." in relative.parts:

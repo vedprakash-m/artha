@@ -355,6 +355,32 @@ def test_xml_normalization_changes_only_sources(tmp_path, checkout_path, sources
     assert unrelated.read_bytes() == original
 
 
+def test_windows_coverage_normalizes_short_checkout_alias(tmp_path, monkeypatch):
+    from pathlib import PureWindowsPath
+
+    class ShortCheckout:
+        def __str__(self):
+            return r"D:\LONGFO~1\checkout"
+
+        def resolve(self):
+            return PureWindowsPath(r"D:\longfolder\checkout")
+
+    def native_path(*parts):
+        if isinstance(parts[0], PureWindowsPath):
+            return SimpleNamespace(resolve=lambda: parts[0])
+        return Path(*parts)
+
+    monkeypatch.setattr(runner, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(runner, "Path", native_path)
+    report = tmp_path / "coverage.xml"
+    report.write_text(
+        r"<coverage><sources><source>D:\longfolder\checkout\pkg</source></sources></coverage>",
+        encoding="utf-8",
+    )
+    assert runner.normalize_coverage_xml(report, ShortCheckout(), tmp_path) == 1
+    assert ET.parse(report).findtext("./sources/source") == (tmp_path / "pkg").as_posix()
+
+
 @pytest.mark.parametrize("body,error", [
     ("not XML", ET.ParseError),
     ("<coverage/>", ValueError),

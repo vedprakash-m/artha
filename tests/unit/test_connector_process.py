@@ -1147,15 +1147,17 @@ def test_windows_containment_failure_kills_child_and_closes_handles(monkeypatch,
 def test_posix_cancellation_kills_worker_and_blocked_grandchild():
     worker_code = (
         "import os,subprocess,sys,time;"
-        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(10)'],"
+        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'],"
         "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
-        "print(os.getpid(),child.pid,flush=True);time.sleep(10)"
+        "print(os.getpid(),child.pid,flush=True);time.sleep(30)"
     )
 
     with pytest.raises(subprocess.TimeoutExpired) as raised:
-        run_bounded([sys.executable, "-c", worker_code], timeout=0.25, cleanup_grace=1.0)
+        run_bounded([sys.executable, "-c", worker_code], timeout=4.0, cleanup_grace=1.0)
 
-    worker_pid, grandchild_pid = map(int, raised.value.output.strip().splitlines()[-1].split())
+    output = raised.value.output
+    assert output and len(output.split()) == 2, "both processes must start before the timeout"
+    worker_pid, grandchild_pid = map(int, output.split())
     assert _pid_exits_within(worker_pid, 2.0)
     assert _pid_exits_within(grandchild_pid, 2.0)
 

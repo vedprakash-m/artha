@@ -32,7 +32,7 @@ def test_public_templates_preferred_with_legacy_fallback(tmp_path, monkeypatch):
 
 def test_first_run_rss_and_profile_sources_are_generic():
     root = Path(__file__).resolve().parents[2]
-    connectors = yaml.safe_load((root / "config" / "connectors.example.yaml").read_text())
+    connectors = yaml.safe_load((root / "config" / "connectors.example.yaml").read_text(encoding="utf-8"))
     rss = connectors["connectors"]["rss_feed"]
     assert rss["enabled"] and rss["auth"]["method"] == "none"
     assert rss["fetch"]["handler"] == "scripts/connectors/rss_feed.py"
@@ -40,13 +40,13 @@ def test_first_run_rss_and_profile_sources_are_generic():
     assert rss["fetch"]["feeds"][0]["domain"] == "learning"
     assert (root / "templates" / "state" / "goals.md").is_file()
     assert (root / "templates" / "learned_procedures" / "README.md").is_file()
-    starter = yaml.safe_load((root / "config" / "user_profile.starter.yaml").read_text())
+    starter = yaml.safe_load((root / "config" / "user_profile.starter.yaml").read_text(encoding="utf-8"))
     assert starter["private_overrides"]["device_suppress"] == []
     assert starter["privacy"]["redact_keywords"] == []
     assert not starter["family"].get("children")
     assert all(not item["enabled"] for item in starter["integrations"].values())
     for name in ("setup.sh", "setup.ps1"):
-        setup = (root / name).read_text()
+        setup = (root / name).read_text(encoding="utf-8")
         assert "connectors.example.yaml" in setup
         assert "user_profile.starter.yaml" in setup
         assert "user_profile.example.yaml" not in setup
@@ -97,8 +97,8 @@ def test_preflight_template_directory_prefers_public_and_falls_back(tmp_path, mo
 
 def test_setup_uses_legacy_when_public_folder_absent_and_exclusive_copy(tmp_path):
     root = Path(__file__).resolve().parents[2]
-    shell = (root / "setup.sh").read_text()
-    powershell = (root / "setup.ps1").read_text()
+    shell = (root / "setup.sh").read_text(encoding="utf-8")
+    powershell = (root / "setup.ps1").read_text(encoding="utf-8")
     assert "copy_if_absent config/user_profile.starter.yaml config/user_profile.yaml" in shell
     assert 'Join-Path $ScriptDir "config\\user_profile.starter.yaml"' in powershell
     assert "Copy-NewFile $StarterFile $ProfileFile" in powershell
@@ -121,10 +121,10 @@ def test_setup_uses_legacy_when_public_folder_absent_and_exclusive_copy(tmp_path
     target.write_text("existing")
     command = 'copy_if_absent() {' + helper + '\n}\ncopy_if_absent "$1" "$2"'
     subprocess.run(["bash", "-c", command, "bash", str(source), str(target)], check=True)
-    assert target.read_text() == "existing"
+    assert target.read_text(encoding="utf-8") == "existing"
     target.unlink()
     subprocess.run(["bash", "-c", command, "bash", str(source), str(target)], check=True)
-    assert target.read_text() == "starter"
+    assert target.read_text(encoding="utf-8") == "starter"
     target.unlink()
     source.unlink()
     failed = subprocess.run(["bash", "-c", command, "bash", str(source), str(target)],
@@ -140,5 +140,5 @@ def test_setup_uses_legacy_when_public_folder_absent_and_exclusive_copy(tmp_path
         ["bash", "-c", 'ln() { printf concurrent > "$2"; command ln "$@"; }\n' + command, "bash",
          str(source), str(target)], capture_output=True, text=True,
     )
-    assert raced.returncode == 0 and target.read_text() == "concurrent"
+    assert raced.returncode == 0 and target.read_text(encoding="utf-8") == "concurrent"
     assert not list(tmp_path.glob("target.artha-setup-*"))

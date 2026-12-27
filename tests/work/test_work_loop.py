@@ -40,6 +40,13 @@ from work_loop import (  # type: ignore
 # Helpers
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def restore_work_loop_settings(monkeypatch):
+    for name in ("_WORK_STATE_DIR", "_AUDIT_FILE", "_SUMMARY_FILE", "_METRICS_FILE",
+                 "_DEFAULT_PROVIDER_TIMEOUT_SEC"):
+        monkeypatch.setattr(work_loop, name, getattr(work_loop, name))
+
+
 def _inject_state(tmp_path: Path) -> Path:
     """Point work_loop module at a temp state/work directory."""
     state = tmp_path / "state" / "work"

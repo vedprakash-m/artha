@@ -8,6 +8,7 @@ This changes neither elevation nor privileges and is not a security sandbox.
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 import tempfile
@@ -181,6 +182,7 @@ def _child(output: Path, args: list[str]) -> int:
                   file=stream, flush=True)
             return subprocess.run(
                 [sys.executable, str(ROOT / "tools" / "run_tests_isolated.py"), *args],
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 stdout=stream, stderr=stream, check=False).returncode
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             print(f"Windows contract environment refused: {error}", file=stream, flush=True)

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -119,21 +120,30 @@ def _state(tmp_path):
     return state, local
 
 
-def _seed(state, stale=False):
+def _seed(state, stale=False, *, now=None):
+    import work_domain_writers
     from work_domain_writers import (
         write_boundary_state, write_calendar_state, write_comms_state, write_projects_state,
     )
-    now = datetime.now(timezone.utc)
-    event = {"id": "synthetic-event", "summary": "Synthetic review", "start": (now + timedelta(hours=1)).isoformat(),
-             "end": (now + timedelta(hours=2)).isoformat(), "status": "confirmed", "organizer": "Alex Example"}
+    now = datetime.now(timezone.utc) if now is None else now
+    start = now.replace(hour=12, minute=0, second=0, microsecond=0)
+    event = {"id": "synthetic-event", "summary": "Synthetic review", "start": start.isoformat(),
+             "end": (start + timedelta(hours=1)).isoformat(), "status": "confirmed", "organizer": "Alex Example"}
     email = {"id": "synthetic-email", "subject": "Synthetic action", "from": "sam@example.com",
              "received": now.isoformat(), "needs_response": True, "is_read": False}
     item = {"id": "SYN-1", "title": "Synthetic item", "state": "Active", "priority": 2,
             "iteration_path": "Synthetic Sprint", "assigned_to": "Alex Example"}
-    write_calendar_state([event], {}, state / "work-calendar.md")
+    class SeedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.astimezone().replace(tzinfo=None)
+
+    with patch.object(work_domain_writers, "datetime", SeedClock):
+        write_calendar_state([event], {"timezone": "UTC"}, state / "work-calendar.md")
     write_comms_state([email], [], state / "work-comms.md", redact_keywords=[])
     write_projects_state([item], {}, state / "work-projects.md")
-    write_boundary_state([event], {}, state / "work-boundary.md")
+    with patch.object(work_domain_writers, "datetime", SeedClock):
+        write_boundary_state([event], {"timezone": "UTC"}, state / "work-boundary.md")
     for name, body in {
         "work-summary": "# Work Summary\n\nSynthetic summary\n",
         "work-people": "# People\n\n## Alex Example\n- Role: synthetic reviewer\n",
@@ -154,6 +164,14 @@ def _seed(state, stale=False):
             fm = yaml.safe_load(data)
             fm["last_updated"] = old
             path.write_text("---\n" + yaml.safe_dump(fm) + "---" + rest, encoding="utf-8")
+
+
+def test_calendar_fixture_keeps_one_meeting_today_near_midnight(tmp_path):
+    state, _ = _state(tmp_path)
+    _seed(state, now=datetime(2030, 1, 2, 23, 55, tzinfo=timezone.utc))
+    metadata = yaml.safe_load((state / "work-calendar.md").read_text(encoding="utf-8").split("---", 2)[1])
+    assert metadata["meetings_today"] == 1
+    assert metadata["hours_today"] == 1.0
 
 
 @pytest.mark.parametrize("stale", [False, True])

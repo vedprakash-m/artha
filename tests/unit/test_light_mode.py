@@ -55,10 +55,16 @@ def test_configured_cutover_reads_the_real_file_shape(tmp_path):
 
 
 def test_preflight_handoff_check_follows_the_config_file(monkeypatch, tmp_path):
+    from lib.write_refusals import record_refusal
     from preflight import runtime_checks
 
     monkeypatch.delenv("ARTHA_CUTOVER", raising=False)
+    monkeypatch.delenv("ARTHA_PREFLIGHT_READ_ONLY", raising=False)
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path / "ambient-local"))
+    record_refusal(tmp_path / "other.md", "synthetic prior refusal")
     monkeypatch.setattr(runtime_checks, "ARTHA_DIR", str(tmp_path))
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "goals.md").write_text("Synthetic goals\n", encoding="utf-8")
     _config(tmp_path, "cutover: true\n")
     handoff = runtime_checks.check_light_handoff()
     assert handoff.passed
@@ -71,6 +77,9 @@ def test_preflight_handoff_check_follows_the_config_file(monkeypatch, tmp_path):
     assert result.severity == "P1"  # unverified handoff means read-only use, never a NO-GO
     assert result.status == "unverified"
     assert "Light mode" in runtime_checks.check_effective_cutover().message
+    assert not runtime_checks.check_light_handoff().passed
+
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path / "local"))
     handoff = runtime_checks.check_light_handoff()
-    assert handoff.passed  # a normal run takes the handoff over
+    assert handoff.passed, handoff.message  # a normal run takes the handoff over
     assert handoff.status == "verified"
