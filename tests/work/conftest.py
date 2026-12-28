@@ -57,8 +57,8 @@ def work_config_dir(monkeypatch, tmp_path):
         "work-products", "work-incidents",
     )
     (config / "domain_registry.yaml").write_text(yaml.safe_dump({"domains": {
-        domain: {"state_file": f"state/work/{domain}.md" + (".age" if domain == "work-career" else ""),
-                 "requires_vault": domain == "work-career", "command_namespace": "work",
+        domain: {"state_file": f"state/work/{domain}.md",
+                 "requires_vault": False, "command_namespace": "work",
                  "requires_connectors": ["workiq_bridge"] if domain == "work-people" else []}
         for domain in domains
     }}), encoding="utf-8")

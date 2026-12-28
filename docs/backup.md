@@ -168,6 +168,10 @@ When `validate-backup` runs, each file in the ZIP is verified:
 
 Failures are logged to `state/audit.md` with `BACKUP_VALIDATE_FAIL`.
 
+Plain Work State Files are checked for byte integrity, not Markdown shape. An empty Work Career file is named and left out of new backups. Restore never replaces a non-empty live file with an empty member. It reports `Restore incomplete` and exits 1 for selected files it cannot restore. Private inventory and unregistered ciphertext are listed separately as held for owner review. They do not fail a full restore, but requesting only an unregistered member with `--domain` exits 1. A checksum, pinned revision or decryption failure still blocks the restore.
+
+To recover `state/work/work-career.md.age`, run `age --decrypt --identity - state/work/work-career.md.age` in your own terminal from the checkout, then enter its original age identity and send EOF.
+
 ---
 
 ## Health Monitoring

@@ -173,7 +173,7 @@ def check(root: Path, spec_dir: Path):
             findings.update((spec.name, line, name) for name in missing)
     display_dir = Path("specs") if spec_dir.resolve() == root / "specs" else spec_dir
     for file, line, name in sorted(findings):
-        print(f"{display_dir / file}:{line}: {name}")
+        print(f"{(display_dir / file).as_posix()}:{line}: {name}")
     if not findings:
         print("No canonical spec drift found.")
     return int(bool(findings))

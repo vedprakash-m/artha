@@ -38,7 +38,7 @@ def test_passive_health_names_no_settings_before_a_profile_exists(tmp_path):
     assert "redact_keywords" not in messages and "device_suppress" not in messages
 
 
-def test_passive_health_accepts_empty_policies_and_warns_about_plain_work_people(tmp_path):
+def test_passive_health_accepts_empty_policies_and_plain_work_people(tmp_path):
     config = tmp_path / "config"
     config.mkdir()
     (tmp_path / "scripts").mkdir()
@@ -53,15 +53,13 @@ def test_passive_health_accepts_empty_policies_and_warns_about_plain_work_people
     checks = run_passive_checks(tmp_path)
     assert not any(not check.passed and "redact_keywords" in check.message for check in checks)
     assert not any(not check.passed and "device_suppress" in check.message for check in checks)
-    assert any(not check.passed and check.severity == "P1" and "state/work/work-people.md" in check.message
-               and "encryption" in check.message for check in checks)
+    assert not any("work-people" in check.message for check in checks)
     assert people.read_text(encoding="utf-8") == "Example Work record\n"
 
 
-def test_work_people_registry_records_encryption_requirement_without_moving_live_path():
+def test_work_people_registry_and_domain_agree_on_the_plain_path():
     registry = yaml.safe_load((ROOT / "config/state_registry.yaml").read_text(encoding="utf-8"))["state_files"]
     row = next(row for row in registry if row["path"] == "state/work/work-people.md")
-    assert row["encryption_required"] is True
     domains = yaml.safe_load((ROOT / "config/domain_registry.yaml").read_text(encoding="utf-8"))["domains"]
     assert domains["work-people"]["state_file"] == row["path"]
     assert domains["work-people"]["requires_vault"] is False

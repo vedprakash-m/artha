@@ -42,7 +42,7 @@ route. Work Domains use a separate command surface; see [Work OS](work-os.md).
 | `wellness` | `state/wellness.md` | `prompts/wellness.md` | Legacy entry. Activity, sleep, nutrition, wearable data |
 | `work-boundary` | `state/work/work-boundary.md` | `prompts/work-boundary.md` | After-hours creep detection, focus erosion tracking, meeting overload, work-life balance scoring |
 | `work-calendar` | `state/work/work-calendar.md` | `prompts/work-calendar.md` | Enterprise calendar events, meetings, collaboration calls, scheduling conflicts |
-| `work-career` | `state/work/work-career.md.age` | `prompts/work-career.md` | Continuous evidence capture for review cycles, accomplishment memory, impact tracking. Cross-references work-accomplishments.md ledger for exhaustive chronological evidence. |
+| `work-career` | `state/work/work-career.md` | `prompts/work-career.md` | Plain-text Work career evidence, redacted before saving. Cross-references the Work accomplishments ledger. |
 | `work-comms` | `state/work/work-comms.md` | `prompts/work-comms.md` | Work email triage, collaboration messages needing response |
 | `work-decisions` | `state/work/work-decisions.md` | Work command | Decision records used by Work memos and meeting preparation |
 | `work-incidents` | `state/work/work-incidents.md` | Work command | Incident tracking — active incidents, severity trends, MTTR, recurring monitors. Data from configured analytics queries. |

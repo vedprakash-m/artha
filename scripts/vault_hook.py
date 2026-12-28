@@ -51,7 +51,7 @@ except Exception:  # noqa: BLE001
         "immigration", "finance", "insurance", "estate", "health",
         "audit", "vehicle", "contacts", "occasions", "transactions",
         "kids", "employment", "career_search", "business",
-        "caregiving", "work-career",
+        "caregiving",
     ]
 
 

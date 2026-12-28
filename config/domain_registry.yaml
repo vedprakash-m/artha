@@ -1020,8 +1020,8 @@ domains:
     always_load: false
     phase: phase_work
     prompt_file: "prompts/work-career.md"
-    state_file: "state/work/work-career.md.age"
-    requires_vault: true
+    state_file: "state/work/work-career.md"
+    requires_vault: false
     enabled_by_default: false
     household_types: [family, couple, single, multi_gen, roommates]
     requires_connectors: []

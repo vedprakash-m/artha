@@ -5,6 +5,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+WORK_CAREER_STATE = "state/work/work-career.md"
+LEGACY_WORK_CAREER_CIPHERTEXT = f"{WORK_CAREER_STATE}.age"
+LEGACY_WORK_CAREER_RECOVERY = (
+    f"To recover `{LEGACY_WORK_CAREER_CIPHERTEXT}`, run "
+    f"`age --decrypt --identity - {LEGACY_WORK_CAREER_CIPHERTEXT}` "
+    "in your own terminal from the checkout, then enter its original age identity and send EOF."
+)
+
 _PATH_ENTRY = re.compile(
     r"""^\s*-\s+path:\s*["']([^"']+)["']\s*(?:#.*)?$""",
     re.MULTILINE,

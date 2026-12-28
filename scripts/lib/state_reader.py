@@ -1,13 +1,14 @@
 """scripts/lib/state_reader.py — Domain-aware state file reader (DEBT-ARCH-001).
 
-Provides a single entry-point for reading Artha domain state files, enforcing
-the vault encryption policy from config/domain_registry.yaml.
+Provides a single entry-point for reading Personal Domain State Files, enforcing
+the vault encryption policy from config/domain_registry.yaml. Work State has
+separate readers regardless of whether a file is encrypted.
 
 Public API
 ----------
 VaultPolicyViolation
-    Raised when a caller attempts to read a vault-required domain's raw (unencrypted)
-    state file directly, or when a requires_vault domain lacks a .md.age state_file.
+    Raised for Work State, raw reads of vault-required domains, or vault-required
+    records that lack a .md.age state_file.
 
 StateReader
     Domain-aware reader.  Usage:
@@ -125,6 +126,12 @@ def _domain_file_name(abs_path: Path) -> str:
     return name[: -len(".md.age")] if name.endswith(".md.age") else abs_path.stem
 
 
+def _refuse_work_state(path: Path) -> None:
+    work = _ARTHA_DIR / "state" / "work"
+    if path.is_relative_to(work) or path.resolve().is_relative_to(work.resolve()):
+        raise VaultPolicyViolation("Work State is Work-only; use approved Work scripts.")
+
+
 class StateReader:
     """Domain-aware state file reader with vault policy enforcement.
 
@@ -163,7 +170,9 @@ class StateReader:
             raise FileNotFoundError(
                 f"Domain '{domain_name}' has no state_file in domain_registry.yaml"
             )
-        abs_path = (_ARTHA_DIR / state_file).resolve()
+        target = _ARTHA_DIR / state_file
+        _refuse_work_state(target)
+        abs_path = target.resolve()
 
         if cfg.get("requires_vault"):
             return self._decrypt(domain_name, abs_path)
@@ -182,7 +191,9 @@ class StateReader:
         path:
             Absolute or repository-relative path to the state file.
         """
-        abs_path = (_ARTHA_DIR / path).resolve()
+        target = _ARTHA_DIR / path
+        _refuse_work_state(target)
+        abs_path = target.resolve()
         vault_paths = _vault_required_paths()
         if str(abs_path) in vault_paths:
             raise VaultPolicyViolation(

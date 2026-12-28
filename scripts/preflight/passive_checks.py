@@ -91,11 +91,6 @@ def check_private_settings(root: Path) -> list[CheckResult]:
             reader(str(root / "config"))
         except (ImportError, ValueError):
             checks.append(CheckResult(name, "P1", False, f"Policy is missing, invalid or unreadable. {hint}"))
-    if work_included and _resident(root / "state/work/work-people.md")[0]:
-        checks.append(CheckResult(
-            "Work People encryption", "P1", False,
-            "state/work/work-people.md is plaintext and requires encryption. Plan the Work vault migration before replacing it.",
-        ))
     return checks
 
 
@@ -112,10 +107,14 @@ def check_registration(root: Path, *, work: bool = False) -> list[CheckResult]:
             results.append(CheckResult("Encrypted State registration", "P1", False,
                                        "Could not check config/state_registry.yaml."))
         else:
+            from lib.state_targets import LEGACY_WORK_CAREER_CIPHERTEXT, LEGACY_WORK_CAREER_RECOVERY
+
             for path in unknown:
+                relative = path.relative_to(root).as_posix()
                 results.append(CheckResult(
                     "Encrypted State registration", "P1", False,
-                    f"{path.relative_to(root)}: unregistered encrypted State File.",
+                    LEGACY_WORK_CAREER_RECOVERY if relative == LEGACY_WORK_CAREER_CIPHERTEXT
+                    else f"{relative}: unregistered encrypted State File.",
                     fix_hint="Review the file and config/state_registry.yaml; do not delete or move it to clear the warning.",
                 ))
     elif (root / "config/Artha.md").is_file() or registry.exists():

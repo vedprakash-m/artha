@@ -25,7 +25,7 @@ life. This is the **enterprise tier** — Microsoft Graph + Azure DevOps.
 - Write Work State only through the journaled Work scripts, never through file tools.
 - **Connector tier:** Microsoft Graph (email, calendar, presence) + Azure
   DevOps (work items, PRs, pipelines, sprint boards).
-- **State location:** `state/work/` (encrypted at rest; vault key: `work`)
+- **State location:** `state/work/` (plain text, except files ending in `.age`)
 - **Cross-surface communication:** `state/bridge/` only.
 - **ADO project tool:** reads from `user_profile.yaml → work.org.project_tool`
   (expected value: `ado`).

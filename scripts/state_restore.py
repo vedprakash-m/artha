@@ -112,6 +112,9 @@ def apply_snapshot(path: Path, snapshot: Path) -> int:
 
         vault = get_age_vault(state_dir=path.parent)
         exists, revision = vault.revision_for(_domain(path))
+        if exists and not content:
+            print(f"Restore incomplete: {path.name}")
+            return 1
         previous = None
         if exists:
             try:
@@ -138,11 +141,13 @@ def apply_snapshot(path: Path, snapshot: Path) -> int:
         except Exception:
             return 20
     else:
-        expected = (
-            read_versioned(path)[1]
-            if path.exists()
-            else create_if_absent_token(path)
-        )
+        if path.exists():
+            current, expected = read_versioned(path)
+            if current and not content:
+                print(f"Restore incomplete: {path.name}")
+                return 1
+        else:
+            expected = create_if_absent_token(path)
         try:
             result = state_write(
                 path,

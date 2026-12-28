@@ -751,11 +751,13 @@ def test_guard_does_not_import_foundation_after_consuming_host_input(monkeypatch
     assert imported == []
 
 
-def test_nested_sensitive_state_paths_are_denied():
-    assert tg.decide(
+def test_plain_work_career_requires_work_scripts_even_without_vault_domains():
+    reason = tg.decide(
         {"toolName": "read_file", "toolArgs": {"filePath": r"C:\Artha\state\work\work-career.md"}},
-        domains=("work-career",),
+        domains=(),
     )
+    assert reason == "Work Career State is Work-only; use approved Work scripts."
+    assert tg.decide(bash("cat state/work/work-career.md"), domains=()) == reason
 
 
 @pytest.mark.parametrize("spelling", [

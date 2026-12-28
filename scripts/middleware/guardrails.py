@@ -304,6 +304,12 @@ class VaultAccessGuardrail(BaseGuardrail):
             # No path to check — pass through.
             return GuardrailOutput(TripwireResult.PASS)
 
+        if Path(str(filepath).replace("\\", "/")).name.casefold() == "work-career.md":
+            return GuardrailOutput(
+                TripwireResult.HALT,
+                message="Work Career State is Work-only; use approved Work scripts.",
+            )
+
         try:
             from vault import check_file_readable  # noqa: PLC0415
             result = check_file_readable(str(filepath))

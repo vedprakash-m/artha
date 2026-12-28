@@ -152,27 +152,36 @@ class TestVaultAccessGuardrail:
 
     def test_imported_vault_halts_for_locked_synthetic_vault(self, monkeypatch, tmp_path):
         _wave0_on(monkeypatch)
-        state_dir = tmp_path / "state" / "work"
+        state_dir = tmp_path / "state"
         state_dir.mkdir(parents=True)
-        (state_dir / "work-career.md").write_text("", encoding="utf-8")
+        (state_dir / "finance.md").write_text("", encoding="utf-8")
         monkeypatch.setitem(vault._config, "ARTHA_DIR", tmp_path)
         from lib import config_loader
 
         config = tmp_path / "config"
         config.mkdir()
         (config / "domain_registry.yaml").write_text(
-            "domains:\n  work-career:\n    state_file: state/work/work-career.md.age\n"
+            "domains:\n  finance:\n    state_file: state/finance.md.age\n"
             "    requires_vault: true\n",
             encoding="utf-8",
         )
         monkeypatch.setattr(config_loader, "get_config", lambda: {"CONFIG_DIR": str(config)})
         out = VaultAccessGuardrail().check(
-            {}, str(state_dir / "work-career.md")
+            {}, str(state_dir / "finance.md")
         )
 
         assert callable(vault.check_file_readable)
         assert out.result == TripwireResult.HALT
         assert "plaintext_without_encrypted" in (out.message or "")
+
+    def test_plain_work_career_halts_before_vault_check(self, monkeypatch):
+        _wave0_on(monkeypatch)
+        fake_vault = MagicMock()
+        with patch.dict("sys.modules", {"vault": fake_vault}):
+            out = VaultAccessGuardrail().check({}, "state/work/work-career.md")
+        assert out.result == TripwireResult.HALT
+        assert "Work-only" in (out.message or "")
+        fake_vault.check_file_readable.assert_not_called()
 
     def test_filepath_from_context(self, monkeypatch):
         _wave0_on(monkeypatch)

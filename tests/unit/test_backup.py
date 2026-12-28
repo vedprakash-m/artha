@@ -89,7 +89,7 @@ def synthetic_age_key():
     return secret, public
 
 
-def _create_v3_zip(backup_dir: Path, date_str: str, records: dict) -> Path:
+def _create_v3_zip(backup_dir: Path, date_str: str, records: dict, *, scope="combined-state-files") -> Path:
     """Create a synthetic version-3 ZIP; records map logical paths to payload tuples."""
     tier = "daily"
     tier_dir = backup_dir / tier
@@ -130,7 +130,7 @@ def _create_v3_zip(backup_dir: Path, date_str: str, records: dict) -> Path:
             "tier": tier,
             "files": files,
         }))
-    manifest = backup._load_manifest()
+    manifest = backup._load_manifest(scope)
     manifest["snapshots"][f"{tier}/{zip_path.name}"] = {
         "date": date_str,
         "tier": tier,
@@ -139,7 +139,7 @@ def _create_v3_zip(backup_dir: Path, date_str: str, records: dict) -> Path:
         "file_count": len(files),
         "stream_count": sum(len(record["streams"]) for record in files.values()),
     }
-    backup._save_manifest(manifest)
+    backup._save_manifest(manifest, scope)
     return zip_path
 
 
@@ -165,6 +165,184 @@ def _make_test_registry(state_dir: Path, config_dir: Path = None) -> list:
             "restore_path": "config/user_profile.yaml",
         })
     return entries
+
+
+@pytest.mark.parametrize("body", [b"", b"headerless evidence " * 20, b"---\n---\none two three four five\n"])
+def test_plain_work_career_and_legacy_ciphertext_are_protected_only_in_combined_scope(
+    mock_backup_env, synthetic_age_key, monkeypatch, capsys, body,
+):
+    import state_guard
+    import vault
+    from preflight.passive_checks import check_registration
+
+    root = mock_backup_env
+    shutil.copyfile(Path(__file__).resolve().parents[2] / "config/state_registry.yaml",
+                    root / "config/state_registry.yaml")
+    state = root / "state"
+    work = state / "work"
+    work.mkdir()
+    career = work / "work-career.md"
+    career.write_bytes(body)
+    legacy = career.with_suffix(".md.age")
+    identity, recipient = synthetic_age_key
+    original = b"synthetic legacy career evidence"
+    legacy.write_bytes(backup._age_encrypt_bytes(recipient, original))
+    legacy_bytes = legacy.read_bytes()
+    finance = state / "finance.md.age"
+    finance.write_bytes(backup._age_encrypt_bytes(recipient, b"---\ndomain: finance\n---\n" + b"fixture " * 40))
+    monkeypatch.setattr(backup, "get_public_key", lambda: recipient)
+    monkeypatch.setattr(backup, "get_private_key", lambda: identity)
+    monkeypatch.setattr(foundation, "get_private_key", lambda: identity)
+    monkeypatch.setitem(backup._config, "SENSITIVE_FILES", [])
+    monkeypatch.setattr(state_guard, "ARTHA_DIR", root)
+    monkeypatch.setattr(state_guard, "STATE_DIR", state)
+    monkeypatch.setattr(state_guard, "STATIC_RECOVERY_CURSOR_PATHS", ())
+    monkeypatch.setenv("ARTHA_STATE_BACKUP_DIR", str(root / "protection"))
+    notice = next(check.message for check in check_registration(root, work=True)
+                  if "state/work/work-career.md.age" in check.message)
+    command = notice.split("`")[3]
+    monkeypatch.setattr(vault, "ARTHA_DIR", root)
+    monkeypatch.setattr(vault, "LOCK_FILE", root / ".artha-decrypted")
+    vault.do_status()
+    assert notice in capsys.readouterr().out
+    result = subprocess.run(command.split(), cwd=root, input=identity.encode() + b"\n",
+                            capture_output=True, check=True)
+    assert result.stdout == original
+    assert legacy.read_bytes() == legacy_bytes
+    assert not any("work-career" in check.message for check in check_registration(root))
+    personal = backup.load_backup_registry(scope="personal-state-files")
+    assert [entry["source_path"] for entry in personal] == [finance]
+    combined = backup.load_backup_registry()
+    expected = {finance: "state_encrypted", legacy: "state_encrypted"}
+    if body:
+        expected[career] = "state_plain"
+    assert {row["source_path"]: row["source_type"] for row in combined} == expected
+    day = date(2026, 3, 9)
+    assert backup.backup_snapshot(combined, today=day) == (3 if body else 2)
+    warning = capsys.readouterr().err
+    assert "work-career.md.age" in warning
+    if not body:
+        assert "Skipped empty state/work/work-career.md" in warning
+    archive_path = backup._scope_directory("combined-state-files") / f"daily/{day}.zip"
+    backup.do_validate_backup(date_str=day.isoformat(), registry=backup.load_backup_registry())
+    with zipfile.ZipFile(archive_path) as zf:
+        records = json.loads(zf.read("manifest.json"))["files"]
+        if body:
+            live_record = records["state/work/work-career.md"]
+            assert backup._age_decrypt_bytes(identity, zf.read(live_record["data"]["entry"])) == career.read_bytes()
+        else:
+            assert "state/work/work-career.md" not in records
+        old_record = records["state/work/work-career.md.age"]
+        assert zf.read(old_record["data"]["entry"]) == legacy.read_bytes()
+    scope = "personal-state-files"
+    assert backup.backup_snapshot(personal, today=day, scope=scope) == 1
+    code, message = state_guard.snapshot(state, scope=scope)
+    assert code == 0, message
+    assert not (state_guard.list_snapshots(scope=scope)[-1] / "state/work").exists()
+    code, message = state_guard.snapshot(state)
+    assert code == 0, message
+    snapshot = state_guard.list_snapshots()[-1]
+    assert (snapshot / "work/work-career.md").is_file() == bool(body)
+    assert (snapshot / "work/work-career.md.age").read_bytes() == legacy.read_bytes()
+    assert state_guard.verify()[0] == 0
+    assert state_guard.drill(state)[0] == 0
+    recovered = root / "state-restore"
+    members = {"work/work-career.md.age"}
+    if body:
+        members.add("work/work-career.md")
+    code, message = state_guard.restore(recovered, work_allowed=True, approved_members=members)
+    assert code == 0, message
+    assert (recovered / "work/work-career.md").is_file() == bool(body)
+    assert not (recovered / "work/work-career.md.age").exists()
+    career.unlink()
+    backup._restore_from_zip(archive_path, None, dry_run=False, confirm=True)
+    if body:
+        assert career.read_bytes() == body
+    else:
+        assert not career.exists()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as result:
+        backup._restore_from_zip(archive_path, legacy.stem, dry_run=False, confirm=True)
+    assert result.value.code == 1
+    notice = capsys.readouterr().out
+    assert "Held for owner review, not restored: state/work/work-career.md.age" in notice
+    assert "Restore complete" not in notice
+    assert legacy.read_bytes() == legacy_bytes
+
+
+@pytest.mark.parametrize("hash_invalid", [False, True])
+def test_restore_skips_invalid_plain_shape_but_checks_all_hashes(
+    mock_backup_env, synthetic_age_key, monkeypatch, capsys, hash_invalid,
+):
+    root = mock_backup_env
+    identity, recipient = synthetic_age_key
+    monkeypatch.setattr(backup, "get_private_key", lambda: identity)
+    valid = b"---\ndomain: finance\n---\n" + b"fixture " * 40
+    goals = root / "state/goals.md"
+    original = b"unchanged live goals\n"
+    goals.write_bytes(original)
+    archive = _create_v3_zip(root / "backups", "2026-03-09", {
+        "state/goals.md": ("state_plain", "goals", backup._age_encrypt_bytes(recipient, b"short"), {}),
+        "state/finance.md": ("state_plain", "finance", backup._age_encrypt_bytes(recipient, valid), {}),
+    })
+    if hash_invalid:
+        with zipfile.ZipFile(archive) as zf:
+            files = {name: zf.read(name) for name in zf.namelist()}
+        manifest = json.loads(files["manifest.json"])
+        manifest["files"]["state/goals.md"]["data"]["sha256"] = "0" * 64
+        files["manifest.json"] = json.dumps(manifest)
+        with zipfile.ZipFile(archive, "w") as zf:
+            for name, content in files.items():
+                zf.writestr(name, content)
+        with pytest.raises(SystemExit) as result:
+            backup._restore_from_zip(archive, None, dry_run=False, confirm=True)
+        assert result.value.code == 1
+        assert "CHECKSUM" in capsys.readouterr().err
+        assert not (root / "state/finance.md").exists()
+    else:
+        with pytest.raises(SystemExit) as result:
+            backup._restore_from_zip(archive, None, dry_run=False, confirm=True)
+        assert result.value.code == 1
+        assert "Skipped state/goals.md" in capsys.readouterr().err
+        assert (root / "state/finance.md").read_bytes() == valid
+    assert goals.read_bytes() == original
+
+
+@pytest.mark.parametrize("scope", ["combined-state-files", "personal-state-files"])
+@pytest.mark.parametrize("route", ["restore", "install", "single"])
+def test_restore_incomplete_preserves_unrestored_live_bytes(mock_backup_env, synthetic_age_key, monkeypatch,
+                                                          capsys, scope, route):
+    root = mock_backup_env
+    identity, recipient = synthetic_age_key
+    monkeypatch.setattr(backup, "get_private_key", lambda: identity)
+    valid = b"---\ndomain: finance\n---\n" + b"fixture " * 40
+    relative = "state/work/work-career.md" if scope == "combined-state-files" else "state/goals.md"
+    domain = Path(relative).stem
+    live = root / relative
+    live.parent.mkdir(parents=True, exist_ok=True)
+    original = b"keep this exact live copy\n"
+    live.write_bytes(original)
+    archive_path = _create_v3_zip(backup._scope_directory(scope), "2026-03-09", {
+        relative: ("state_plain", domain, backup._age_encrypt_bytes(recipient, b""), {}),
+        "state/finance.md": ("state_plain", "finance", backup._age_encrypt_bytes(recipient, valid), {}),
+    }, scope=scope)
+    if route == "install":
+        args = ["install", str(archive_path), "--confirm"]
+    else:
+        args = ["restore", "--date", "2026-03-09", "--confirm"]
+        if scope == "personal-state-files":
+            args.append("--personal")
+        if route == "single":
+            args.extend(["--domain", domain])
+    with pytest.raises(SystemExit) as result:
+        backup.main(args)
+    assert result.value.code == 1
+    output = capsys.readouterr().out
+    assert f"Restore incomplete: {relative}" in output
+    assert "Restore complete" not in output
+    assert live.read_bytes() == original
+    if route != "single":
+        assert (root / "state/finance.md").read_bytes() == valid
 
 
 @pytest.mark.parametrize("scope", ["combined-state-files", "personal-state-files"])

@@ -420,7 +420,7 @@ class TestStateFileWriters:
         out = (tmp_path / "work-people.md").read_text(encoding="utf-8")
         assert "Alex Example" in out
         assert "schema_version" in out
-        assert "encrypted: true" in out
+        assert "encrypted: false" in out and "vault_key" not in out
 
     def test_write_work_projects(self, tmp_path):
         agg = self._make_agg()
@@ -435,7 +435,8 @@ class TestStateFileWriters:
         out = (tmp_path / "work-career.md").read_text(encoding="utf-8")
         assert "newsletter" in out.lower() or "Newsletter" in out
         assert "## Leadership Presentations & Visibility" in out
-        assert "encrypted: true" in out
+        assert "encrypted: false" in out
+        assert "vault_key" not in out
 
     def test_write_work_calendar(self, tmp_path):
         agg = self._make_agg()
@@ -1406,12 +1407,17 @@ class TestRound2StateFileWriters:
         assert "Critical" in out or "CRITICAL" in out
 
     def test_write_work_career_critical_weeks_table_has_rows(self, tmp_path):
+        import yaml
+
         from work_warm_start import write_work_career  # type: ignore
         agg = self._make_round2_agg()
         write_work_career(agg, tmp_path)
         out = (tmp_path / "work-career.md").read_text(encoding="utf-8")
         assert "2053/04-w4" in out
         assert "Pagebook Accessible Signage" in out
+        header = yaml.safe_load(out.split("---", 2)[1])
+        assert header["encrypted"] is False
+        assert "vault_key" not in header
 
     def test_write_work_career_empty_critical_weeks(self, tmp_path):
         """Writer handles no critical weeks gracefully."""

@@ -1457,6 +1457,8 @@ def do_encrypt() -> None:
 
 def do_status() -> None:
     """Show current encryption state without changing anything."""
+    from lib.state_targets import LEGACY_WORK_CAREER_CIPHERTEXT, LEGACY_WORK_CAREER_RECOVERY
+
     print("━" * 43)
     print(f"VAULT STATUS — {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("━" * 43)
@@ -1468,7 +1470,7 @@ def do_status() -> None:
         except OSError:
             print("SESSION: ACTIVE (lock file present)")
     else:
-        print("SESSION: INACTIVE (no lock file — state is encrypted)")
+        print("SESSION: INACTIVE (no vault lock file)")
 
     print()
     print("State files:")
@@ -1476,9 +1478,17 @@ def do_status() -> None:
 
     try:
         for path in unregistered_ciphertexts(ARTHA_DIR):
-            print(f"  [REFUSED] {path.relative_to(ARTHA_DIR)}: unregistered encrypted State File")
+            print(f"  [REFUSED] {path.relative_to(ARTHA_DIR).as_posix()}: unregistered encrypted State File")
     except VaultError as exc:
         print(f"  [REFUSED] {exc}")
+    try:
+        (Path(ARTHA_DIR) / LEGACY_WORK_CAREER_CIPHERTEXT).lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        print(f"  Could not check {LEGACY_WORK_CAREER_CIPHERTEXT}.")
+    else:
+        print(f"  {LEGACY_WORK_CAREER_RECOVERY}")
     for domain, ext, plain_file, age_file in _iter_sensitive_files(include_missing=True):
         filename = f"{domain}{ext}"
         age_filename = f"{domain}{ext}.age"
@@ -2275,6 +2285,16 @@ def _check_sensitive_custody(
                 "Encrypted Work custody is inconsistent. "
                 "Resolve the custody conflict before reading plaintext."
             ),
+        }
+    if _work_path_under_root(root, plaintext) and encrypted_exists:
+        from lib.state_targets import LEGACY_WORK_CAREER_CIPHERTEXT, LEGACY_WORK_CAREER_RECOVERY
+
+        return plaintext, {
+            "readable": False,
+            "path": result_path,
+            "reason": "legacy_work_ciphertext",
+            "hint": LEGACY_WORK_CAREER_RECOVERY if f"{result_path}.age" == LEGACY_WORK_CAREER_CIPHERTEXT
+            else f"{encrypted.name} is legacy ciphertext. Keep it for owner recovery; the active Work record is plain text.",
         }
     return plaintext, None
 

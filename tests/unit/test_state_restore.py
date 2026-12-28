@@ -5,6 +5,16 @@ from lib import state_snapshot
 from unit_helpers import _FakeSnapshotVault
 
 
+def test_single_file_revision_refuses_to_replace_nonempty_live_file(tmp_path, monkeypatch, capsys):
+    target = tmp_path / "goals.md"
+    original = b"---\ndomain: goals\n---\n# Current\n"
+    target.write_bytes(original)
+    monkeypatch.setattr(state_restore, "read_snapshot", lambda *_: "")
+    assert state_restore.apply_snapshot(target, tmp_path / "empty.age") == 1
+    assert "Restore incomplete: goals.md" in capsys.readouterr().out
+    assert target.read_bytes() == original
+
+
 def test_plain_restore_is_target_addressed_and_uses_safe_writer(
     tmp_path, monkeypatch
 ):

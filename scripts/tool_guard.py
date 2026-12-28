@@ -39,8 +39,9 @@ from typing import Any
 _FALLBACK_DOMAINS = (
     "immigration", "finance", "insurance", "estate", "health", "audit", "vehicle", "contacts",
     "occasions", "transactions", "kids", "employment", "career_search", "business",
-    "caregiving", "work-career", "mychronicles_inventory",
+    "caregiving", "mychronicles_inventory",
 )
+_WORK_CAREER_DENIAL = "Work Career State is Work-only; use approved Work scripts."
 _BYPASS = re.compile(
     r"(--dangerously-skip-permissions|--yolo\b|--allow-all(-tools|-paths)?\b|--permission-mode[ =]+bypassPermissions"
     r"|--dangerously-bypass-approvals-and-sandbox)")
@@ -1185,6 +1186,8 @@ def _bash_reason(command: str, allow_decrypt: bool, domains: tuple[str, ...]) ->
             return "`vault.py decrypt` writes plaintext to disk; use `vault.py read <domain>` (re-artha §10.6)"
         if program.startswith("python") and _OWNER_ONLY.search(segment):
             return "this Light-mode command is owner-only; the owner runs it in their own terminal"
+        if _plaintext_state(segment.casefold(), ("work-career",)):
+            return _WORK_CAREER_DENIAL
         found = _plaintext_state(segment, domains)
         if found:
             return f"state/{found}.md is vault-protected; read it with `vault.py read {found}`"
@@ -1359,6 +1362,8 @@ def decide(payload: dict[str, Any], *, allow_decrypt: bool = False,
                     return f"Work state target could not resolve; write refused: {target}"
                 if _is_inside(resolved, work_root):
                     return "Work state is journaled; use approved Work scripts for writes"
+        if any(_plaintext_state(target.casefold(), ("work-career",)) for target in targets):
+            return _WORK_CAREER_DENIAL
         found = next(
             (domain for target in targets if (domain := _plaintext_state(target, domains))),
             None,

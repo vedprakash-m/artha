@@ -26,8 +26,9 @@ class TestSensitiveDomainConsistency:
 
     def test_foundation_lists_all_sensitive_artifacts(self):
         domains = _foundation_domains()
-        assert len(domains) == 17, f"Expected 17 sensitive entries, got {len(domains)}: {sorted(domains)}"
+        assert len(domains) == 16, f"Expected 16 vaulted entries, got {len(domains)}: {sorted(domains)}"
         assert "mychronicles_inventory" in domains
+        assert "work-career" not in domains
 
     def test_kids_in_foundation(self):
         """DEBT-034: kids domain is vault-protected."""

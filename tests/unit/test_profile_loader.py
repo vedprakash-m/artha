@@ -118,6 +118,9 @@ def test_example_backup_keeps_all_encrypted_fallback_domains(tmp_path, monkeypat
                     config / "user_profile.yaml")
     state = tmp_path / "state"
     state.mkdir()
+    career = state / "work" / "work-career.md"
+    career.parent.mkdir()
+    career.write_text("Synthetic Work evidence", encoding="utf-8")
     monkeypatch.setattr(config_loader, "get_config", lambda: {"CONFIG_DIR": config})
     monkeypatch.setitem(backup._config, "STATE_DIR", state)
     monkeypatch.setitem(backup._config, "CONFIG_DIR", config)
@@ -129,8 +132,10 @@ def test_example_backup_keeps_all_encrypted_fallback_domains(tmp_path, monkeypat
         backup._config["SENSITIVE_FILES"])}
     registry = backup.load_backup_registry()
     actual = {row["name"] for row in registry if row["source_type"] == "state_encrypted"}
-    assert len(expected) == 17
+    assert len(expected) == 16
     assert expected <= actual
+    assert "work-career" not in actual
+    assert any(row["source_path"] == career and row["source_type"] == "state_plain" for row in registry)
 
 
 def test_example_newsletter_keeps_default_sections():

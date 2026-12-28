@@ -150,6 +150,23 @@ def test_check_file_readable_withholds_plaintext_when_ciphertext_exists(
     assert result["reason"] == "both_copies_present"
 
 
+def test_plain_work_policy_names_and_refuses_legacy_ciphertext(tmp_path, monkeypatch):
+    plain = tmp_path / "state/work/work-career.md"
+    plain.parent.mkdir(parents=True)
+    legacy = plain.with_suffix(".md.age")
+    legacy.write_bytes(b"synthetic ciphertext")
+    monkeypatch.setitem(vault._config, "ARTHA_DIR", tmp_path)
+    monkeypatch.setattr(vault, "_load_sensitive_records", lambda: {
+        "work-career": {"state_file": "state/work/work-career.md", "requires_vault": False},
+    })
+    for path in (plain, legacy):
+        result = vault.check_file_readable(str(path))
+        assert result["readable"] is False
+        assert result["reason"] == "legacy_work_ciphertext"
+        assert legacy.name in result["hint"]
+    assert legacy.read_bytes() == b"synthetic ciphertext"
+
+
 def test_check_file_readable_withholds_plaintext_when_vault_is_required(
     tmp_path, monkeypatch
 ):

@@ -937,7 +937,7 @@
     }
   },
   "contract_version": "0.8.0",
-  "implementation_sha256": "4b47d291c26d459dd8496938b1135c03c5c24927563b6c25cd1d6fb49376f4bc",
+  "implementation_sha256": "df9ee73655b4504e6144b3092258cb5e82c5b35043608d1ffd2cf1124daadb02",
   "spec": "specs/artha-tech-spec.md",
   "spec_owner_local": false,
   "spec_sha256": "993dd0f0cd19b9b177524776e59561ecb6cac2c04b7e699535211845d6688779",

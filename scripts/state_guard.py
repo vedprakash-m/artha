@@ -291,13 +291,14 @@ def _snapshot_names(snap: Path) -> set[str] | None:
 
 def _shrunk(
     snaps: list[Path], live: set[str], *, state_dir: Path, include_work: bool,
+    omitted: frozenset[str] = frozenset(),
 ) -> tuple[Path, set[str], int, int] | None:
     """The snapshot to restore from, the missing files and both counts, when too many files are gone.
 
     Catch-up snapshots leave Work out, so Personal files are compared with the newest snapshot, and Work
     files, counted separately, with the newest snapshot that holds Work."""
     inventories = [(snap, _snapshot_names(snap) or set()) for snap in snaps]
-    optional = _unregistered_snapshot_members(state_dir, live.union(*(names for _, names in inventories)))
+    optional = omitted | _unregistered_snapshot_members(state_dir, live.union(*(names for _, names in inventories)))
     live = live - optional
     parts = [(lambda names: names - _work_members(names))] + ([_work_members] if include_work else [])
     for part in parts:
@@ -915,7 +916,14 @@ def _snapshot_locked(
             if item.get("restore_path") in approved_inventory
         ]
     from catchup_core.vault import VaultError, has_state_registry_context, unregistered_ciphertexts
+    from lib.state_targets import WORK_CAREER_STATE
 
+    omitted = frozenset()
+    career_name = WORK_CAREER_STATE.removeprefix("state/")
+    if scope == COMBINED_SCOPE and (career := file_map.get(career_name)) is not None and career.stat().st_size == 0:
+        del file_map[career_name]
+        omitted = frozenset({career_name})
+        print(f"Skipped empty {WORK_CAREER_STATE}.", file=sys.stderr)
     checkout = state_dir.absolute().parent
     try:
         opaque = _unregistered_snapshot_members(state_dir, file_map)
@@ -945,7 +953,7 @@ def _snapshot_locked(
     snaps = list_snapshots(root, scope=COMBINED_SCOPE)
     if snaps and not force:
         prev = _manifest(snaps[-1])
-        if lost := _shrunk(snaps, set(file_map), state_dir=state_dir, include_work=include_work):
+        if lost := _shrunk(snaps, set(file_map), state_dir=state_dir, include_work=include_work, omitted=omitted):
             return 3, (f"REFUSED: state has {lost[2]} files, snapshot {lost[0].name} has {lost[3]} "
                        f"(lost >{int(SHRINK_LIMIT * 100)}%). Investigate; use --force only if intended.")
         if (
@@ -1003,6 +1011,11 @@ def _snapshot_locked(
                     continue
                 os.chmod(dest, 0o600)
             digest = _sha256(dest)
+            if rel == career_name and scope == COMBINED_SCOPE and dest.stat().st_size == 0:
+                dest.unlink()
+                skipped.add(rel)
+                print(f"Skipped empty {WORK_CAREER_STATE}.", file=sys.stderr)
+                continue
             if rel in opaque and (opaque_revision != digest or (plan_member and plan_member["revision"] != digest)):
                 dest.unlink()
                 skipped.add(rel)
@@ -1260,6 +1273,7 @@ def restore(
     ):
         return 1, "REFUSED: Work recovery is not explicitly authorized"
     _ensure_private_directory(dest)
+    skipped = []
     for name in sorted(members):
         meta = man["files"][name]
         plan_member = next(
@@ -1327,9 +1341,17 @@ def restore(
             }
             if actual_hashes != expected_streams:
                 bad.append(f"{name}: restored stream set mismatch")
+        if not target.stat().st_size and (scope == COMBINED_SCOPE or name.startswith("state/")):
+            relative = name if scope == COMBINED_SCOPE else name.removeprefix("state/")
+            live = (_state_dir or STATE_DIR) / relative
+            if live.is_file() and live.stat().st_size:
+                target.unlink()
+                skipped.append(name)
     if bad:
         return 1, f"RESTORE FAILED hash check for: {', '.join(bad[:5])}"
     warning = f"; skipped unregistered encrypted State Files: {', '.join(sorted(unknown))}" if unknown else ""
+    if skipped:
+        return 1, f"Restore incomplete: {', '.join(skipped)}{warning}"
     return 0, f"restored {len(members)} files from {snap.name} to {dest}{warning}"
 
 

@@ -59,6 +59,34 @@ def test_snapshot_copies_state_files_outside_the_checkout(env):
     assert env not in snap.parents
 
 
+@pytest.mark.parametrize("scope", [sg.COMBINED_SCOPE, sg.PERSONAL_SCOPE])
+def test_empty_snapshot_member_leaves_live_copy_and_makes_restore_and_drill_incomplete(
+    env, tmp_path, monkeypatch, scope,
+):
+    import backup
+
+    empty = env / "goals.md"
+    empty.write_bytes(b"")
+    other = env / "memory.md"
+    monkeypatch.setattr(backup, "load_backup_registry", lambda **_: [
+        {"source_path": path, "restore_path": f"state/{path.name}", "source_type": "state_plain"}
+        for path in (empty, other)
+    ])
+    code, message = sg.snapshot(env, scope=scope)
+    assert code == 0, message
+    current = b"live State File bytes\n"
+    empty.write_bytes(current)
+    relative = empty.name if scope == sg.COMBINED_SCOPE else f"state/{empty.name}"
+    target = tmp_path / "restored"
+    code, message = sg.restore(target, scope=scope, _state_dir=env)
+    assert code == 1 and f"Restore incomplete: {relative}" in message
+    assert not (target / relative).exists()
+    assert (target / relative).with_name(other.name).read_bytes() == other.read_bytes()
+    code, message = sg.drill(env, scope=scope)
+    assert code == 1 and f"Restore incomplete: {relative}" in message
+    assert empty.read_bytes() == current
+
+
 def test_state_inventory_excludes_both_skill_cache_names(env):
     (env / "skills_cache.json").write_text("{}")
     (env / "personal_skills_cache.json").write_text("{}")

@@ -124,28 +124,52 @@ def test_single_file_restore(tmp_path, monkeypatch, reader, capsys):
     assert not archive.exists()
 
 
-def test_backup_restore(mock_backup_env, monkeypatch, capsys):
+@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("private_handler_installed", [False, True])
+def test_backup_restore(mock_backup_env, monkeypatch, capsys, damaged, private_handler_installed):
+    from tests._fixtures import write_test_state_registry
+
     root = mock_backup_env
     state = root / "state"
     date = "2099-01-01"
+    private_handler = Mock()
+    if private_handler_installed:
+        monkeypatch.setitem(sys.modules, "mychronicles", private_handler)
+    unregistered = "synthetic_opaque"
+    write_test_state_registry(root, *(f"state/{domain}.md.age" for domain in (ORDINARY, ARCHIVE)))
     records = {
         f"state/{domain}.md.age": (domain.encode(), "state_encrypted", f"state/{domain}.md.age", domain)
-        for domain in (ORDINARY, ARCHIVE)
+        for domain in (ORDINARY, ARCHIVE, unregistered)
     }
+    if damaged:
+        records["state/goals.md.age"] = (b"goals", "state_plain", "state/goals.md", "goals")
     snapshot = _create_test_zip(root / "backups", "daily", date, records)
     manifest = backup._load_manifest()
     manifest["snapshots"][f"daily/{date}.zip"] = {
         "created": f"{date}T00:00:00+00:00", "date": date, "tier": "daily",
-        "sha256": backup._file_sha256(snapshot), "size": snapshot.stat().st_size, "file_count": 2,
+        "sha256": backup._file_sha256(snapshot), "size": snapshot.stat().st_size, "file_count": len(records),
     }
     backup._save_manifest(manifest)
     monkeypatch.setattr(backup, "check_age_installed", lambda: True)
     monkeypatch.setattr(backup, "get_private_key", lambda: "synthetic-identity")
-    monkeypatch.setattr(backup, "_age_decrypt_bytes", lambda *args, **kwargs: _good_markdown())
-    backup.do_restore(date_str=date, confirm=True)
+    monkeypatch.setattr(backup, "_age_decrypt_bytes",
+                        lambda _key, data: b"bad shape" if data == b"goals" else _good_markdown())
+    if damaged:
+        with pytest.raises(SystemExit) as result:
+            backup.do_restore(date_str=date, confirm=True)
+        assert result.value.code == 1
+    else:
+        backup.do_restore(date_str=date, confirm=True)
     assert (state / f"{ORDINARY}.md.age").read_bytes() == ORDINARY.encode()
     assert not (state / f"{ARCHIVE}.md.age").exists()
-    assert "requires an inventory-aware rebaseline" in capsys.readouterr().out
+    assert not (state / f"{unregistered}.md.age").exists()
+    private_handler.assert_not_called()
+    assert private_handler.mock_calls == []
+    output = capsys.readouterr().out
+    assert "requires an inventory-aware rebaseline" in output
+    held = f"Held for owner review, not restored: state/{ARCHIVE}.md.age, state/{unregistered}.md.age"
+    assert held in output
+    assert output.rstrip().endswith("Restore incomplete: state/goals.md" if damaged else held)
 
 
 @pytest.mark.parametrize("options", [

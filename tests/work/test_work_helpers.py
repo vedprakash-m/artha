@@ -154,13 +154,23 @@ class TestReadBody:
         body = _read_body(p)
         assert "Just plain text." in body
 
-    def test_work_career_plaintext_is_withheld(self, tmp_path):
+    def test_work_career_plaintext_is_available_on_the_work_surface(self, tmp_path):
         p = tmp_path / "work-career.md"
         p.write_text(
-            "---\ndomain: work-career\n---\n\nConflicted private evidence",
+            "---\ndomain: work-career\n---\n\nSynthetic career evidence",
             encoding="utf-8",
         )
+        assert _read_body(p) == "Synthetic career evidence"
+
+    def test_work_career_legacy_ciphertext_is_not_decrypted(self, tmp_path, monkeypatch):
+        import work.helpers as helpers
+
+        p = tmp_path / "work-career.md"
+        sealed = p.with_suffix(".md.age")
+        sealed.write_bytes(b"synthetic ciphertext")
+        monkeypatch.setattr(helpers, "_decrypt_work_record", lambda *_: pytest.fail("legacy ciphertext opened"))
         assert _read_body(p) == ""
+        assert sealed.read_bytes() == b"synthetic ciphertext"
 
     def test_work_career_dual_representation_is_withheld(self, tmp_path, monkeypatch):
         import work.helpers as helpers
@@ -203,12 +213,17 @@ class TestReadBody:
         assert status is not None
         assert status.observed_format == "conflict-copy"
 
-    def test_work_career_ciphertext_is_read_only_after_verified_decrypt(self, tmp_path, monkeypatch):
+    def test_declared_encrypted_work_record_is_read_only_after_verified_decrypt(self, tmp_path, monkeypatch):
         import work.helpers as helpers
 
         p = tmp_path / "work-career.md"
         p.with_name("work-career.md.age").write_bytes(b"synthetic-ciphertext")
         calls = []
+        monkeypatch.setattr(helpers, "_work_record_policy", lambda _domain: {
+            "state_file": "state/work/work-career.md.age",
+            "requires_vault": True,
+            "command_namespace": "work",
+        })
 
         def _run(command, **kwargs):
             calls.append((command, kwargs))
@@ -239,6 +254,11 @@ class TestReadBody:
 
         p = tmp_path / "work-career.md"
         p.with_name("work-career.md.age").write_bytes(b"synthetic-ciphertext")
+        monkeypatch.setattr(helpers, "_work_record_policy", lambda _domain: {
+            "state_file": "state/work/work-career.md.age",
+            "requires_vault": True,
+            "command_namespace": "work",
+        })
         monkeypatch.setattr(
             helpers,
             "_decrypt_work_record",

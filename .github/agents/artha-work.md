@@ -26,7 +26,7 @@ isolated from personal state. You read from `state/work/` and write only to
 - Write Work State only through the journaled Work scripts, never through file tools.
 - **Connector tier:** Microsoft Graph baseline (email, calendar, presence via
   M365 read permissions). No ADO, no WorkIQ.
-- **State location:** `state/work/` (encrypted at rest; vault key: `work`)
+- **State location:** `state/work/` (plain text, except files ending in `.age`)
 - **Cross-surface communication:** `state/bridge/` only — two files,
   schema-validated on every write (see `scripts/schemas/bridge_schemas.py`).
 - **Read surface:** background-first — all `/work` commands read cached state;

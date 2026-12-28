@@ -62,7 +62,7 @@ When triggered by work-calendar for a specific meeting:
 🔵 LOW: Collaboration summary available for recurring 1:1
 
 ## State File Update Protocol
-State file: `state/work/work-people.md` (ENCRYPTED: work-people.md.age via vault)
+State file: `state/work/work-people.md` (plain text, not encrypted by Artha)
 Read state first. Then:
 1. If person in cache and entry is fresh (< TTL) → use cached; do NOT re-query
 2. If not in cache or stale → run WorkIQ people query + Graph enrichment → add to cache
@@ -73,7 +73,7 @@ Read state first. Then:
 7. Post-update: refresh stakeholder influence map in work-performance state
 
 ## PII Handling
-- ENCRYPTED at rest (work-people.md.age) — vault key: work
+- Plain text at rest. Artha does not encrypt this file, so the limits below are its protection
 - Apply redact_keywords to all names and project references before writing
 - OK to store: display name, title/org tier, relationship type, collaboration frequency,
   last interaction date, seniority tier, manager flag, influence-on-goals list, 1-line summary

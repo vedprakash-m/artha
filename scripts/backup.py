@@ -236,6 +236,7 @@ def load_backup_registry(*, scope: str = "combined-state-files") -> list:
     from catchup_core.vault import (
         VaultError, has_state_registry_context, registered_ciphertexts, unregistered_ciphertexts,
     )
+    from lib.state_targets import WORK_CAREER_STATE
 
     registered = None
     unknown = []
@@ -308,6 +309,19 @@ def load_backup_registry(*, scope: str = "combined-state-files") -> list:
             "source_path": inventory,
             "restore_path": "state/mychronicles_inventory.md.age",
         })
+
+    if scope == "combined-state-files":
+        career = artha_dir / WORK_CAREER_STATE
+        if career.is_file():
+            if career.stat().st_size == 0:
+                print(f"Skipped empty {WORK_CAREER_STATE}.", file=sys.stderr)
+            else:
+                entries.append({
+                    "name": "work-career",
+                    "source_type": "state_plain",
+                    "source_path": career,
+                    "restore_path": WORK_CAREER_STATE,
+                })
 
     # Always include agent-learned procedures (AR-5, agentic-reloaded.md).
     # These are non-sensitive markdown files created by the agent from experience.
@@ -1086,6 +1100,8 @@ def _archive_records(
 
 
 def _validate_content(source_type: str, restore_path: str, content: bytes) -> None:
+    if source_type == "state_plain" and _work_relative_path(restore_path):
+        return
     logical_path = restore_path[:-4] if source_type == "state_encrypted" and restore_path.endswith(".age") else restore_path
     suffix = Path(logical_path).suffix.lower()
     if source_type == "local_db":
@@ -1125,6 +1141,8 @@ def _verify_payloads(
     zf: zipfile.ZipFile,
     records: list[dict[str, Any]],
     identity: str,
+    *,
+    skipped_plain: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     opaque = _unregistered_backup_paths(_config["ARTHA_DIR"], records)
     verified = []
@@ -1139,7 +1157,6 @@ def _verify_payloads(
             plaintext = _age_decrypt_bytes(identity, ciphertext)
         except RuntimeError as exc:
             raise ValueError(f"DECRYPT FAIL: {payload['entry']}") from exc
-        _validate_content(record["source_type"], record["restore_path"], plaintext)
         inventory = record.get("inventory_entry")
         if inventory is not None:
             captured = (
@@ -1175,6 +1192,13 @@ def _verify_payloads(
                     raise ValueError(
                         f"PINNED STREAM FAIL: {record['restore_path']}:{stream_name}",
                     )
+        try:
+            _validate_content(record["source_type"], record["restore_path"], plaintext)
+        except ValueError as exc:
+            if skipped_plain is None or record["source_type"] not in {"state_plain", "config"}:
+                raise
+            skipped_plain[record["restore_path"]] = str(exc)
+            continue
         verified.append({
             **record,
             "ciphertext": ciphertext,
@@ -1784,6 +1808,13 @@ def backup_snapshot(
     except (KeyError, OSError, sqlite3.Error, ValueError, RuntimeError):
         log("BACKUP_ABORT | reason: inventory_capture_failed")
         return 0
+    from lib.state_targets import WORK_CAREER_STATE
+
+    career = planned_inventory.get(WORK_CAREER_STATE)
+    if career is not None and career["revision"] == hashlib.sha256(b"").hexdigest():
+        print(f"Skipped empty {WORK_CAREER_STATE}.", file=sys.stderr)
+        del planned_inventory[WORK_CAREER_STATE]
+        registry = [entry for entry in registry if entry["restore_path"] != WORK_CAREER_STATE]
     if os.path.lexists(dest):
         if not managed:
             if not registry:
@@ -2268,6 +2299,8 @@ def _restore_from_zip(
 
     SHA-256 verified before writing. Existing files overwritten.
     """
+    from catchup_core.private_archive_name import private_artifact
+
     artha_dir = _config["ARTHA_DIR"]
     if not zip_path.exists():
         die(f"Backup ZIP not found: {zip_path}")
@@ -2292,10 +2325,15 @@ def _restore_from_zip(
                                   object_pairs_hook=_unique_json_pairs)
             version, records = _archive_records(zf, internal, expected_catalog)
             opaque = _unregistered_backup_paths(artha_dir, records)
-            if opaque:
-                print(f"Skipped unregistered encrypted State Files (raw bytes remain in archive): "
-                      f"{', '.join(sorted(opaque))}", file=sys.stderr)
-            selected = [record for record in records if record["restore_path"] not in opaque]
+            requested = [
+                record for record in records
+                if (not data_only or record["source_type"] != "config")
+                and (not domain or record["name"] == domain)
+            ]
+            requested_paths = {record["restore_path"] for record in requested}
+            private = {path for path in requested_paths if private_artifact(path)}
+            held = private | (requested_paths & opaque)
+            selected = [record for record in requested if record["restore_path"] not in held]
             for record in selected:
                 _restore_destination(artha_dir, record["restore_path"])
             if any(
@@ -2306,13 +2344,13 @@ def _restore_from_zip(
         except (KeyError, OSError, UnicodeError, json.JSONDecodeError, ValueError, zipfile.BadZipFile) as exc:
             die(f"Backup archive validation failed: {exc}")
 
-        if data_only:
-            selected = [record for record in selected if record["source_type"] != "config"]
-        if domain:
-            selected = [record for record in selected if record["name"] == domain]
-            if not selected:
-                print(f"No files for domain {domain!r} in {zip_path.name}.")
-                sys.exit(1)
+        if domain and not requested:
+            print(f"No files for domain {domain!r} in {zip_path.name}.")
+            sys.exit(1)
+        held_notice = f"Held for owner review, not restored: {', '.join(sorted(held))}" if held else ""
+        if domain and requested_paths and requested_paths <= opaque:
+            print(held_notice)
+            sys.exit(1)
 
         snap_date = internal.get("date", "unknown")
         snap_tier = internal.get("tier", "unknown")
@@ -2328,26 +2366,31 @@ def _restore_from_zip(
                         print(f"    named stream: {stream_name}")
             if not dry_run:
                 print("\n  Add --confirm to execute this restore.")
+            if held_notice:
+                print(held_notice)
             return
 
-        from catchup_core.private_archive_name import private_artifact
-
-        if any(private_artifact(record["restore_path"]) for record in selected):
+        if private:
             print("Skipped MyChronicles: live restore requires an inventory-aware rebaseline.")
-            selected = [record for record in selected if not private_artifact(record["restore_path"])]
-            if not selected:
-                return
+        if held and not selected:
+            print(held_notice)
+            return
 
+        skipped: set[str] = set()
         if not check_age_installed():
             die("'age' not installed.")
         identity = get_private_key()
+        skipped_plain: dict[str, str] = {}
         try:
-            verified = _verify_payloads(zf, records, identity)
+            verified = _verify_payloads(zf, records, identity, skipped_plain=skipped_plain)
         except (OSError, ValueError, RuntimeError, sqlite3.Error, zipfile.BadZipFile) as exc:
             die(f"Backup archive validation failed; no files were restored: {exc}")
 
         selected_paths = {record["restore_path"] for record in selected}
         selected_verified = [record for record in verified if record["restore_path"] in selected_paths]
+        for path in sorted(selected_paths & skipped_plain.keys()):
+            print(f"Skipped {path}: {skipped_plain[path]}; original bytes remain in the archive.", file=sys.stderr)
+            skipped.add(path)
         pre_restore_parent = _scope_directory(scope) / "pre-restore"
         pre_restore_dir = pre_restore_parent / (
             datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -2388,20 +2431,23 @@ def _restore_from_zip(
             )
             print(f"  Pre-restore backup: {backed} live file(s) saved to backups/pre-restore/")
 
-        errors = 0
         restored = 0
         for record in selected_verified:
             destination = _restore_destination(artha_dir, record["restore_path"])
             destination.parent.mkdir(parents=True, exist_ok=True)
             if _is_link_or_reparse(destination):
                 print(f"  \u2717 WRITE FAILED: linked destination {record['restore_path']}")
-                errors += 1
+                skipped.add(record["restore_path"])
                 continue
             staged = None
             try:
                 with _restore_writer_fence(
                     destination, database=record["source_type"] == "local_db",
                 ):
+                    if (not record["plaintext"] and destination.is_file()
+                            and destination.stat().st_size > 0):
+                        skipped.add(record["restore_path"])
+                        continue
                     if record["source_type"] == "local_db" and destination.is_file():
                         rollback = pre_restore_dir.joinpath(
                             *record["restore_path"].split("/"),
@@ -2440,7 +2486,7 @@ def _restore_from_zip(
                     staged.unlink(missing_ok=True)
                 print(f"  \u2717 WRITE FAILED: {record['restore_path']}: {exc}")
                 log(f"RESTORE_FAIL | zip: {zip_path.name} | file: {record['restore_path']} | reason: write_error")
-                errors += 1
+                skipped.add(record["restore_path"])
                 continue
             print(f"  \u2713 {record['restore_path']}")
             log(f"RESTORE_OK | zip: {zip_path.name} | file: {record['restore_path']} "
@@ -2448,11 +2494,16 @@ def _restore_from_zip(
             restored += 1
 
     print()
-    if errors == 0:
-        print(f"Restore complete: {restored} file(s) restored from {zip_path.name} (version {version}).")
-    else:
-        print(f"Restore: {restored} restored, {errors} failed.")
+    if skipped:
+        if held_notice:
+            print(held_notice)
+        print(f"Restore incomplete: {', '.join(sorted(skipped))}")
         sys.exit(1)
+    if held_notice:
+        print(f"Restored {restored} file(s) from {zip_path.name} (version {version}).")
+        print(held_notice)
+    else:
+        print(f"Restore complete: {restored} file(s) restored from {zip_path.name} (version {version}).")
 
 
 # ---------------------------------------------------------------------------

@@ -75,6 +75,22 @@ def test_nested_vault_domain_uses_its_actual_parent_directory(tmp_path, monkeypa
     assert seen["argv"][-2:] == ["--state-dir", str(sealed.parent)]
 
 
+def test_personal_state_reader_refuses_plain_work_career(tmp_path, monkeypatch):
+    domain = "work-career"
+    relative = "state/work/work-career.md"
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True)
+    path.write_text("synthetic Work evidence")
+    monkeypatch.setattr(state_reader, "_ARTHA_DIR", tmp_path)
+    monkeypatch.setattr(state_reader, "_load_registry", lambda: {
+        "domains": {domain: {"state_file": relative, "requires_vault": False, "command_namespace": "work"}},
+    })
+    reader = state_reader.StateReader()
+    for read, target in ((reader.read, domain), (reader.read_raw, relative)):
+        with pytest.raises(state_reader.VaultPolicyViolation, match="Work State is Work-only"):
+            read(target)
+
+
 def test_registry_revision_is_reloaded_and_nested_values_are_isolated(tmp_path, monkeypatch):
     registry = tmp_path / "domain_registry.yaml"
     registry.write_text(

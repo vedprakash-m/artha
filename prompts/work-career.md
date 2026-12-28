@@ -51,8 +51,7 @@ Exclude:
 - CC'd communications where user had no active role
 
 ## State File Update Protocol
-State file: `state/work/work-career.md` (ENCRYPTED: work-career.md.age via vault)
-Vault key: work (separate from personal domain vault)
+State file: `state/work/work-career.md` (plain text, not encrypted by Artha)
 Update: on every work refresh that produces new evidence
 1. **Evidence Log** — append new items (never overwrite; only add)
 2. **Evidence Summary** — rolling count by type and review period
@@ -70,7 +69,7 @@ Update: on every work refresh that produces new evidence
 - **work-performance**: evidence matching review (which goal does each item support)
 
 ## PII Handling
-- Encrypted at rest (work-career.md.age)
+- Plain text at rest. Apply the limits below before saving.
 - Apply redact_keywords to all summaries
 - OK to store: evidence type, date, brief summary, stakeholder-tier (not name)
 - NEVER store: email body content, meeting transcript, personal details
