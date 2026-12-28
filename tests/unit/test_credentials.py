@@ -1,5 +1,7 @@
 """Credential records never use synced plaintext or accept an unverified keyring write."""
 
+import json
+
 import pytest
 
 from lib import credentials
@@ -374,6 +376,177 @@ class SQLiteKeyring:
                 db.execute('DELETE FROM records WHERE service=? AND account=?', (service, account))
 
 
+class WindowsLayoutKeyring:
+    """Model the Windows backend using individually durable native operations."""
+
+    def __init__(self, path, after_read=lambda *_: None):
+        self.native = SQLiteKeyring(path)
+        self.after_read = after_read
+
+    def _read(self, target):
+        value = self.native.get_password('native', target)
+        return json.loads(value) if value is not None else None
+
+    def _put(self, target, account, value):
+        self.native.set_password('native', target, json.dumps([account, value]))
+
+    def get_password(self, service, account):
+        current = self._read(service)
+        if current is None or current[0] != account:
+            current = self._read(f'{account}@{service}')
+        return current[1] if current is not None else None
+
+    def set_password(self, service, account, value):
+        current = self._read(service)
+        self.after_read(service, account)
+        if current is not None:
+            self._put(f'{current[0]}@{service}', *current)
+        self._put(service, account, value)
+
+    def delete_password(self, service, account):
+        removed = False
+        for target in (service, f'{account}@{service}'):
+            current = self._read(target)
+            if current is not None and current[0] == account:
+                self.native.delete_password('native', target)
+                removed = True
+        if not removed:
+            raise RuntimeError('missing synthetic record')
+
+
+@pytest.mark.parametrize('operation', ['write', 'delete'])
+def test_windows_layout_serializes_different_credentials_across_threads(tmp_path, operation):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    first_read = Event()
+    peer_started = Event()
+    peer_done = Event()
+    path = tmp_path / 'keyring.db'
+    local = tmp_path / 'local'
+
+    def pause(_service, account):
+        if account == 'google.gcal-oauth-token.pending':
+            first_read.set()
+            assert peer_started.wait(5)
+            peer_done.wait(0.75)
+
+    left = credentials.CredentialStore(backend=WindowsLayoutKeyring(path, pause), local=local)
+    right = credentials.CredentialStore(backend=WindowsLayoutKeyring(path), local=local)
+    right.write('msgraph.personal', {'fixture': 'previous'})
+
+    def peer():
+        peer_started.set()
+        try:
+            if operation == 'write':
+                right.write('msgraph.personal', {'fixture': 'updated'})
+            else:
+                right.delete('msgraph.personal')
+        finally:
+            peer_done.set()
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(left.write, 'google.gcal-oauth-token', {'fixture': 'calendar'})
+        assert first_read.wait(5)
+        assert right.read('msgraph.personal') == {'fixture': 'previous'}
+        second = pool.submit(peer)
+        first.result(timeout=10)
+        second.result(timeout=10)
+    assert left.read('google.gcal-oauth-token') == {'fixture': 'calendar'}
+    assert right.read('msgraph.personal') == ({'fixture': 'updated'} if operation == 'write' else None)
+
+
+def test_windows_layout_serializes_different_credentials_across_processes(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    path = tmp_path / 'keyring.db'
+    local = tmp_path / 'local'
+    vault = credentials.CredentialStore(backend=WindowsLayoutKeyring(path), local=local)
+    vault.write('msgraph.personal', {'fixture': 'previous'})
+    script = '''
+import sys
+from pathlib import Path
+from test_credentials import WindowsLayoutKeyring
+from tests._fixtures import wait_for
+from lib.credentials import CredentialStore
+root, role = Path(sys.argv[1]), sys.argv[2]
+ready, started, done = (root / name for name in ('ready', 'started', 'done'))
+def pause(_service, name):
+    if role == 'first' and name == 'google.gcal-oauth-token.pending':
+        ready.touch()
+        assert wait_for(started.exists, timeout=8)
+        wait_for(done.exists, timeout=1)
+store = CredentialStore(backend=WindowsLayoutKeyring(root / 'keyring.db', pause), local=root / 'local')
+if role == 'first':
+    store.write('google.gcal-oauth-token', {'fixture': 'calendar'})
+else:
+    assert wait_for(ready.exists, timeout=8)
+    started.touch()
+    store.write('msgraph.personal', {'fixture': 'updated'})
+    done.touch()
+'''
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join(map(str, (root / 'scripts', root / 'tests/unit', root)))}
+    processes = []
+    try:
+        for role in ('peer', 'first'):
+            processes.append(subprocess.Popen(
+                [sys.executable, '-c', script, str(tmp_path), role], env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            ))
+        for proc in processes:
+            proc.communicate(timeout=20)
+            assert proc.returncode == 0
+    finally:
+        for proc in processes:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    assert vault.read('google.gcal-oauth-token') == {'fixture': 'calendar'}
+    assert vault.read('msgraph.personal') == {'fixture': 'updated'}
+
+
+def test_interrupted_windows_layout_publications_recover_on_next_write(tmp_path, monkeypatch):
+    from catchup_core.recovery_registry import snapshot
+
+    backend = WindowsLayoutKeyring(tmp_path / 'keyring.db')
+    local = tmp_path / 'local'
+    vault = credentials.CredentialStore(backend=backend, local=local)
+    names = ('google.gcal-oauth-token', 'msgraph.personal')
+    old = {'fixture': 'acknowledged'}
+    new = {'fixture': 'replacement'}
+    for name in names:
+        vault.write(name, old)
+    original = vault._set
+
+    def interrupt(account, value):
+        if account.startswith(f'{names[0]}.chunk.') or account == names[1]:
+            raise credentials.CredentialError('synthetic interrupted publication')
+        original(account, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault, '_set', interrupt)
+        for name in names:
+            with pytest.raises(credentials.CredentialError, match='interrupted'):
+                vault.write(name, new)
+    for name in names:
+        assert vault._head(name + '.pending') is not None
+        assert vault.read(name) == old
+    def states():
+        return {row['account']: row['state']
+                for row in snapshot('personal', root=local, require_review=False)['entries']}
+
+    assert states() == dict.fromkeys(names, 'pending')
+    for name in names:
+        vault.write(name, new, expected_revision=vault.revision(name))
+        assert vault.read(name) == new
+        assert vault._head(name + '.pending') is None
+    assert states() == dict.fromkeys(names, 'active')
+
+
 @pytest.mark.parametrize('boundary', ['before', 'after'])
 def test_process_death_at_head_publication_preserves_complete_generations(tmp_path, boundary):
     import subprocess
@@ -509,9 +682,39 @@ def test_default_credential_locks_are_independent_of_runtime_root(store, tmp_pat
                 pytest.fail('competing refresh was admitted')
         # Publication and explicit login remain possible while another refresh is in flight.
         second.write('google.personal', {'token': 'synthetic-new-login'})
-    with session_lock(first._lock_path('google.personal')):
-        with pytest.raises(credentials.CredentialError, match='update'):
+    monkeypatch.setattr(credentials, '_PUBLICATION_WAIT_SECONDS', 0.025)
+    with session_lock(first._lock_path('msgraph.personal')):
+        with pytest.raises(credentials.CredentialError, match='timed out'):
             second.write('google.personal', {'token': 'synthetic-other'})
-        with pytest.raises(credentials.CredentialError, match='update'):
+        with pytest.raises(credentials.CredentialError, match='timed out'):
             second.delete('google.personal')
+        second.write('msgraph.work', {'token': 'synthetic-work'})
     assert first.read('google.personal') == {'token': 'synthetic-new-login'}
+
+
+@pytest.mark.parametrize('after_acquire', [False, True])
+def test_publication_never_retries_unsafe_lock_or_failed_body(store, monkeypatch, after_acquire):
+    from contextlib import contextmanager, nullcontext
+
+    vault, _ = store
+    entries = []
+    bodies = []
+
+    @contextmanager
+    def lock(_path):
+        entries.append(True)
+        if not after_acquire:
+            raise credentials.SessionBusy('lock metadata is unavailable or unsafe')
+        yield
+
+    monkeypatch.setattr(credentials, 'installation_fence', lambda *_: nullcontext())
+    monkeypatch.setattr(credentials, 'session_lock', lock)
+    def publish():
+        with vault._publication_lock('msgraph.personal'):
+            bodies.append(True)
+            raise credentials.SessionBusy('synthetic publication failure') from BlockingIOError()
+
+    with pytest.raises(credentials.CredentialError, match='update unavailable'):
+        publish()
+    assert len(entries) == 1
+    assert bool(bodies) is after_acquire

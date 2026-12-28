@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from catchup_core.ledger import Ledger
@@ -99,3 +101,15 @@ def stub_implementation_fingerprint(monkeypatch):
     from catchup_core import runtime
 
     monkeypatch.setattr(runtime, "_implementation_fingerprint", lambda *_args, **_kw: "stub-implementation-fingerprint")
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_native_patches():
+    """Undoing a patch on the cached native object leaves bound methods that hide later class patches."""
+    if os.name == "nt":
+        from catchup_core.quarantine_fs_windows import _native
+
+        native = _native()
+        for name in [name for name in vars(native) if callable(getattr(type(native), name, None))]:
+            delattr(native, name)
+    yield

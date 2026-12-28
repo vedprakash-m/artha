@@ -12,13 +12,14 @@ import os
 import re
 import stat
 import sys
+import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from catchup_core.session_lock import SessionBusy, installation_fence, session_lock
+from catchup_core.session_lock import SessionBusy, installation_fence, require_active_installation, session_lock
 from catchup_core.crypto import KeyUnavailableError, system_keyring as platform_keyring
 
 SERVICE = 'artha.credentials.v1'
@@ -26,6 +27,8 @@ WORK_SERVICE = 'artha.credentials.work.v1'
 _SCHEMA = 'artha.credential.v1'
 _CHUNK = 1000
 _MAX_CHUNKS = 64
+_PUBLICATION_WAIT_SECONDS = 10.0
+_PUBLICATION_POLL_SECONDS = 0.05
 _NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
 _HEX = re.compile(r'[0-9a-f]{32}')
 
@@ -75,7 +78,10 @@ class CredentialStore:
         self._local = local or Path.home() / '.artha-local'
 
     def _lock_path(self, name: str, *, refresh: bool = False) -> Path:
-        identity = self._service(name) + ':' + name
+        service = self._service(name)
+        # Windows moves the previous bare-service value to a compound target
+        # before replacing it. Different accounts therefore share a writer lock.
+        identity = f'{service}:{name}' if refresh else service
         return self._local / ('credential-refresh-locks' if refresh else 'credential-locks') / (
             hashlib.sha256(identity.encode()).hexdigest() + '.lock')
 
@@ -85,7 +91,8 @@ class CredentialStore:
         self._name(name)
         self._check_writable()
         try:
-            with installation_fence(self._local), session_lock(self._lock_path(name, refresh=True)):
+            require_active_installation(self._local)
+            with session_lock(self._lock_path(name, refresh=True)), installation_fence(self._local):
                 yield
         except (SessionBusy, OSError):
             raise CredentialError('credential refresh unavailable; retry after the active refresh finishes') from None
@@ -98,7 +105,23 @@ class CredentialStore:
         except (OSError, ValueError):
             raise CredentialError('credential update unavailable; retry after the active update finishes') from None
         try:
-            with installation_fence(self._local), session_lock(self._lock_path(name)):
+            # Order: refresh (if any), installation, service, recovery registry.
+            with installation_fence(self._local), ExitStack() as locks:
+                deadline = time.monotonic() + _PUBLICATION_WAIT_SECONDS
+                while True:
+                    try:
+                        locks.enter_context(session_lock(self._lock_path(name)))
+                    except SessionBusy as exc:
+                        cause = exc.__cause__
+                        # POSIX flock contention or Windows ERROR_LOCK_VIOLATION.
+                        if not (isinstance(cause, BlockingIOError) or getattr(cause, 'winerror', None) == 33):
+                            raise
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise CredentialError('credential update timed out waiting for the OS service lock') from None
+                        time.sleep(min(_PUBLICATION_POLL_SECONDS, remaining))
+                    else:
+                        break
                 yield
         except (SessionBusy, OSError):
             raise CredentialError('credential update unavailable; retry after the active update finishes') from None
