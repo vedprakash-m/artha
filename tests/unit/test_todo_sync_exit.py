@@ -707,6 +707,21 @@ def test_unheld_invocation_requires_an_explicit_mode(monkeypatch):
     assert exc.value.code == todo_sync.EXIT_SYNC_FAILED
 
 
+def test_sync_reports_full_store_without_sign_in_advice(monkeypatch, capsys):
+    import setup_msgraph_oauth
+    from lib.credentials import CredentialStoreFull
+
+    def full():
+        raise CredentialStoreFull()
+
+    monkeypatch.setattr(setup_msgraph_oauth, "ensure_valid_token", full)
+    monkeypatch.setattr(todo_sync, "_refuse_held", lambda *_a, **_kw: None)
+    with pytest.raises(SystemExit) as failure:
+        todo_sync._main(todo_sync._parse_args(["--push"]))
+    assert failure.value.code == 1
+    assert capsys.readouterr().err.strip() == CredentialStoreFull.message
+
+
 def test_unheld_main_reports_missing_oauth_module(monkeypatch, capsys):
     from lib import action_policy
 

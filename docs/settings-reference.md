@@ -22,7 +22,14 @@ Set these optional keys under `private_overrides` in your local profile.
 - `motion_prefix`: Entity ID prefix used to locate motion sensors.
 - `newsletter_team`: Optional audience label for newsletter drafts.
 - `promotion_scope_level`: Optional target level for career planning.
-- `radar_chat_sources`: Chat source labels included in trend monitoring.
+- `radar_chat_sources`: Chat source labels included in manual Radar runs only.
+
+Writable Catch-up uses `enhancements.pr_manager.ai_trend_radar.enabled` in
+`config/artha_config.yaml`. It considers RSS and admits Gmail newsletters to
+Radar only when the exact From address matches `newsletter_senders`
+(case-insensitive). This setting does not enroll senders in Gmail or change
+newsletter suppression elsewhere. Catch-up does not create drafts or update
+Radar State. It remembers shown ideas on this computer as hashes.
 - `suppressed_cameras`: Camera IDs excluded from alerts.
 - `teams_ai_channels`: Channel names included in trend monitoring.
 - `temperature_entity_globs`: Patterns for identifying temperature sensors.

@@ -320,6 +320,8 @@ def _refresh_existing(
     token_service: str, warn_seconds: int = 0, *, scopes: list[str] | None = None,
 ) -> tuple[Credentials, bool]:
     """Only one process spends a refresh grant; stale results cannot undo login or revocation."""
+    from lib.credentials import CredentialStoreFull
+
     def fresh(creds: Credentials | None) -> bool:
         seconds = _seconds_left(creds) if creds else None
         return bool(creds and creds.valid and seconds is not None and seconds > warn_seconds)
@@ -352,7 +354,7 @@ def _refresh_existing(
                 if creds.expiry is not None and creds.valid:
                     _save_token(creds, token_service, expected_revision=revision)
                     return creds, True
-    except _RefreshScopeMismatch:
+    except (_RefreshScopeMismatch, CredentialStoreFull):
         raise
     except Exception as exc:
         if type(exc).__name__ == 'RegistryError' and type(exc).__module__.endswith('recovery_registry'):
@@ -709,6 +711,7 @@ def validate_token_freshness(
         }
     """
     from datetime import datetime, timezone as _tz
+    from lib.credentials import CredentialStoreFull
 
     creds = _load_token(token_service)
     if creds is None:
@@ -746,6 +749,9 @@ def validate_token_freshness(
                     "ok": False, "message": "credential_refresh_failed: scope mismatch",
                     "expires_in_sec": expires_in, "refreshed": False, "reason": "credential_refresh_failed",
                 }
+            except CredentialStoreFull as exc:
+                return {"ok": False, "message": str(exc), "expires_in_sec": expires_in,
+                        "refreshed": False, "reason": exc.reason}
             except Exception as exc:
                 return {
                     "ok":             False,

@@ -146,8 +146,9 @@ def test_rl9c_integrity_check_refreshes_busy_timeout_before_statement(tmp_path, 
         return original(*args, **kwargs)
 
     monkeypatch.setattr(action_queue.sqlite3, "connect", connect)
-    action_queue._migrate_legacy_database(source, destination, deadline=time.monotonic() + 0.2)
-    assert observed and 0 < observed[0] <= 200
+    # More than the 50 ms that the connection was opened with: the statement got the time still left.
+    action_queue._migrate_legacy_database(source, destination, deadline=time.monotonic() + 10)
+    assert observed and 50 < observed[0] <= 10_000
     failure[0] = "bad"
     failed = tmp_path / "failed.db"
     with pytest.raises(sqlite3.DatabaseError, match="integrity check failed"):

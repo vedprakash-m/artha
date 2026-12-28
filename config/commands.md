@@ -763,6 +763,10 @@ subject. Single match → proceed. Zero or multiple → ask for disambiguation. 
 > **State file:** `state/ai_trend_radar.md`
 > **Signal output:** `tmp/ai_trend_signals.json`
 
+These are manual Radar commands. Writable `brief` separately shows up to three
+new ideas from its own admitted Gmail newsletters and RSS, without updating
+Radar State or drafting a post. See [settings](../docs/settings-reference.md).
+
 **`/radar`** — Display current AI trend signals.
 1. Read `tmp/ai_trend_signals.json`.
 2. If file absent or `signal_count == 0`: run `/radar run` inline to pull fresh signals first.

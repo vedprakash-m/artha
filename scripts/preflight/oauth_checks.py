@@ -5,6 +5,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from lib.credentials import CredentialStoreFull
 
 from preflight._types import (
     ARTHA_DIR, SCRIPTS_DIR, TOKEN_EXPIRY_WARN_SECONDS,
@@ -214,6 +215,8 @@ def check_token_freshness(
             proactive_refresh=refresh,
             **scope_args,
         )
+    except CredentialStoreFull as exc:
+        return CheckResult(check_name, "P1", False, str(exc), reason=exc.reason)
     except Exception:
         return CheckResult(check_name, "P1", False, "Token freshness could not be verified",
                            fix_hint="Unlock the OS credential store or re-authenticate")
@@ -224,7 +227,7 @@ def check_token_freshness(
         suffix = " (just refreshed)" if refreshed else " ✓"
         return CheckResult(check_name, "P1", True, f"{msg}{suffix}")
     fix = ("Run: python scripts/setup_google_oauth.py --reauth"
-           if expires_in is not None and expires_in < -3600 else None)
+           if msg != CredentialStoreFull.message and expires_in is not None and expires_in < -3600 else None)
     return CheckResult(check_name, "P1", False, msg, fix_hint=fix, reason=result.get("reason", ""))
 
 
@@ -243,6 +246,8 @@ def check_msgraph_token(*, connector_name: str | None = None, connected: bool | 
     try:
         from setup_msgraph_oauth import _load_token, _token_lifetime
         token_data = _load_token(token_service=credential.service)
+    except CredentialStoreFull as exc:
+        return CheckResult("Microsoft Graph token", "P1", False, str(exc), reason=exc.reason)
     except (OSError, ValueError, RuntimeError):
         return CheckResult("Microsoft Graph token", "P1", False, "OS credential token unavailable or invalid",
                            fix_hint="Run: python scripts/setup_msgraph_oauth.py --reauth")
@@ -288,6 +293,8 @@ def check_msgraph_token(*, connector_name: str | None = None, connected: bool | 
                 if new_secs is not None and new_secs > 0:
                     return CheckResult("Microsoft Graph token", "P1", True,
                                        f"Valid for {int(new_secs/60)}m ✓ (just refreshed)")
+            except CredentialStoreFull as exc:
+                return CheckResult("Microsoft Graph token", "P1", False, str(exc), reason=exc.reason)
             except Exception:
                 pass
         if secs_left is None:

@@ -88,8 +88,7 @@ def _digests(root: Path) -> dict[str, str]:
 # State Files that skills write while a Catch-up starts; preflight writes health-check.md.
 # Only what a step really changed is taken as its own. An edit made to the same file during that step looks the same.
 _SKILL_WRITES = frozenset(f"state/{name}" for name in (
-    "ai_trend_radar.md", "career_search.md", "gallery.yaml", "home_intelligence.md",
-    "home_iot.md", "radar_backlog.yaml", "watch_backlog.yaml",
+    "career_search.md", "gallery.yaml", "home_intelligence.md", "home_iot.md", "watch_backlog.yaml",
 ))
 
 
@@ -217,16 +216,22 @@ def _eligibility() -> str | None:
     return None
 
 
-def _preflight_writes() -> str | None:
+def _preflight_writes() -> tuple[str | None, bool]:
     import preflight
+    from lib.credentials import CredentialStoreFull
     from lib.private_overrides import DevicePolicyError
 
-    preflight.run_preflight(quiet=True, handoff_check=True, skip_backup=True)
+    checks = preflight.run_preflight(quiet=True, handoff_check=True, skip_backup=True)
+    gmail_store_full = any(
+        check.name == "Gmail token freshness" and not check.passed
+        and check.reason == CredentialStoreFull.reason and check.message == CredentialStoreFull.message
+        for check in checks
+    )
     try:
         preflight.run_owned_writes()
     except DevicePolicyError as exc:
-        return str(exc)
-    return None
+        return str(exc), gmail_store_full
+    return None, gmail_store_full
 
 
 def _skills() -> str | None:
@@ -235,7 +240,7 @@ def _skills() -> str | None:
     try:
         sys.argv = ["skill_runner.py"]
         try:
-            result = skill_runner.main()
+            result = skill_runner.main(catchup=True)
         except SystemExit as exc:
             result = exc.code
         return "skills failed" if result else None
@@ -246,6 +251,55 @@ def _skills() -> str | None:
 def _collect(run: dict) -> dict:
     import pipeline
     return pipeline.collect(run)
+
+
+_RADAR_FAILURE = "AI Trend Radar failed; no ideas today."
+
+
+def _radar_seen(path: Path) -> list[str]:
+    try:
+        with path.open(encoding="utf-8") as handle:
+            values = json.loads(handle.read(18000))
+    except FileNotFoundError:
+        return []
+    if not isinstance(values, list) or not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                                               for value in values):
+        raise ValueError("Radar history is invalid")
+    return values[-256:]
+
+
+def _radar(evidence: Path) -> dict[str, str] | None:
+    from lib.bounded_process import run_bounded
+    from subprocess import TimeoutExpired
+
+    scripts = _root() / "scripts"
+    try:
+        # A separate worker bounds even slow disk reads and bad input; no State or provider calls.
+        result = run_bounded([
+            sys.executable, "-X", "utf8", "-c",
+            "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+            "from skills.ai_trend_radar import catchup_worker; catchup_worker(Path(sys.argv[2]), Path(sys.argv[3]))",
+            str(scripts), str(evidence), str(_local() / "catchup-radar-seen.json"),
+        ], timeout=5, stdout_limit=4096, stderr_limit=4096)
+        if result.returncode or result.stdout_truncated:
+            return None
+        return {idea["id"]: f'- “{idea["title"]}” ({idea["source"]}) | {idea["angle"]}'
+                for idea in json.loads(result.stdout)}
+    except (OSError, ValueError, TimeoutExpired, RuntimeError, TypeError, KeyError):
+        return None
+
+
+def _acknowledge_radar(run: dict, verified_text: str) -> None:
+    from lib.state_writer import write_atomic
+
+    ideas = run.get("radar") or {}
+    section = "## AI Trend Radar\n" + "\n".join(ideas.values())
+    if ideas and ("\n\n" + section + "\n") in verified_text:
+        path = _local() / "catchup-radar-seen.json"
+        previous = _radar_seen(path)
+        seen = list(dict.fromkeys([*previous, *ideas]))[-256:]
+        if seen != previous and not write_atomic(path, json.dumps(seen), durable=True).success:
+            raise OSError("Radar history could not be saved")
 
 
 def _propose(run: dict) -> None:
@@ -608,7 +662,8 @@ def start(*, take_over: bool = False) -> dict[str, Any]:
         ))
         directory = _create_run(run["run_id"])
         before = _digests(root)
-        if reason := _preflight_writes():
+        reason, gmail_store_full = _preflight_writes()
+        if reason:
             _delete_run(run["run_id"])
             checkpoint.close_run(run["run_id"])
             return {"outcome": "refused", "reason": reason}
@@ -618,9 +673,11 @@ def start(*, take_over: bool = False) -> dict[str, Any]:
                     **_written(preflighted, _digests(root), _SKILL_WRITES)}
         if skill_warning:
             checkpoint.update_run(run["run_id"], lambda current: current["warnings"].append(skill_warning))
-        collected = _collect(run)
+        collected = _collect({**run, "gmail_store_full": True} if gmail_store_full else run)
+        evidence = directory / "evidence.jsonl"
+        radar = _radar(evidence)
         checkpoint.update_run(run["run_id"], lambda current: current.update(
-            connectors=collected.get("results", {})
+            connectors=collected.get("results", {}), radar=radar,
         ))
         _propose(run)
         evidence = Path(collected.get("evidence_path") or directory / "evidence.jsonl")
@@ -919,6 +976,17 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
                         except ValueError:
                             candidate = base
                     base = candidate
+                ideas = run.get("radar", {})
+                if ideas or ideas is None:
+                    section = ("## AI Trend Radar\n" + "\n".join(ideas.values())) if ideas else _RADAR_FAILURE
+                    for addition in dict.fromkeys((section, _RADAR_FAILURE)):
+                        candidate = base + "\n\n" + addition
+                        try:
+                            planning_signals.check_final_text(candidate + footer)
+                        except ValueError:
+                            continue
+                        base = candidate
+                        break
                 text = base + footer
                 planning_signals.check_final_text(text)
                 archive = briefing_archive.archive(run, text)
@@ -969,6 +1037,10 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
                 key: notice for key, notice in run.get("rss_loss_shown", {}).items()
                 if any(line.startswith("Coverage: ") and f"; {notice}" in line for line in text.splitlines())
             })
+            try:
+                _acknowledge_radar(run, text)
+            except (OSError, ValueError):
+                warnings.append("AI Trend Radar could not remember which ideas were shown.")
             acceptance_warning = handoff.seal_final(run)
             if handoff.pending_owner() is not None:
                 raise RuntimeError("Catch-up handoff was not sealed")

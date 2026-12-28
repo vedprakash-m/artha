@@ -135,7 +135,7 @@ def test_s4_start_and_old_writes(monkeypatch, tmp_path):
     monkeypatch.setattr(catchup, "_eligibility", lambda: None)
     for guard in ("check_guardrails_yaml", "check_pii_guard", "check_vault_policy_enforcement", "check_eval_alerts"):
         monkeypatch.setattr(preflight, guard, lambda: preflight.CheckResult("fixture", "P0", True, "OK"))
-    monkeypatch.setattr(catchup, "_preflight_writes", lambda: None)
+    monkeypatch.setattr(catchup, "_preflight_writes", lambda: (None, False))
     monkeypatch.setattr(catchup, "_skills", lambda: None)
     monkeypatch.setattr(catchup, "_collect", lambda run: {"results": {}, "blind": []})
     monkeypatch.setattr(catchup, "_propose", lambda run: None)

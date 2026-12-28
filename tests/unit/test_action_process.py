@@ -1270,19 +1270,25 @@ def test_parent_refuses_mismatched_handler_before_credential_capture(monkeypatch
 
 
 @pytest.mark.parametrize('operation', ['execute', 'reconcile'])
-def test_unavailable_credentials_do_not_start_a_child_or_convert_existing_uncertainty_to_failure(monkeypatch, dispatch, operation):
+@pytest.mark.parametrize('store_full', [False, True])
+def test_unavailable_credentials_do_not_start_a_child_or_convert_existing_uncertainty_to_failure(
+    monkeypatch, dispatch, operation, store_full,
+):
     import sqlite3
     from lib import action_credentials
+    from lib.credentials import CredentialStoreFull
     if operation == 'reconcile':
         with closing(sqlite3.connect(dispatch)) as db, db:
             db.execute("UPDATE actions SET status='unknown'")
     def unavailable(*a, **k):
-        raise action_credentials.CredentialCapabilityError('synthetic-private-error')
+        raise action_credentials.CredentialCapabilityError(
+            CredentialStoreFull.message if store_full else 'synthetic-private-error')
     monkeypatch.setattr(action_credentials, 'prepare', unavailable)
     result = action_process.execute('actions.reminder_create', proposal(), 5, queue_path=dispatch, operation=operation,
         runner=lambda *a, **k: pytest.fail('missing credential started a child'))
     assert result.status == ('unknown' if operation == 'reconcile' else 'failure')
     assert 'synthetic-private' not in result.message
+    assert (CredentialStoreFull.message in result.message) is store_full
 
 
 @pytest.mark.parametrize('operation,error', [('execute', False), ('reconcile', False), ('execute', True)])

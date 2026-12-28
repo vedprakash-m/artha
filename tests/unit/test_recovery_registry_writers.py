@@ -371,21 +371,23 @@ def test_failed_credential_generation_can_be_replaced_without_enrolling_chunks(n
     backend, root = native
     store = CredentialStore(backend=backend, local=root)
     original = backend.set_password
+    failed_generations = []
 
     def fail_chunk(service, account, value):
         if '.chunk.' in account:
+            failed_generations.append(entries(root)[0]['generation'])
             raise OSError('synthetic failure')
         original(service, account, value)
 
     monkeypatch.setattr(backend, 'set_password', fail_chunk)
     with pytest.raises(RuntimeError):
         store.write('google.personal', {'token': 'synthetic-token'})
-    failed_generation = entries(root)[0]['generation']
-    assert entries(root)[0]['state'] == 'pending'
+    assert len(failed_generations) == 1
+    assert entries(root) == []
     monkeypatch.setattr(backend, 'set_password', original)
     store.write('google.personal', {'token': 'synthetic-token'})
     assert entries(root)[0]['state'] == 'active'
-    assert entries(root)[0]['generation'] != failed_generation
+    assert entries(root)[0]['generation'] != failed_generations[0]
     assert len(entries(root)) == 1
 
 

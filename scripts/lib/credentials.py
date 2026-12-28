@@ -37,6 +37,25 @@ class CredentialError(RuntimeError):
     pass
 
 
+class CredentialStoreFull(CredentialError):
+    reason = 'credential_refresh_failed'
+    message = 'Windows credential store is full; free space, signing in again will not help'
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
+def _backend_error(exc: BaseException, fallback: str) -> CredentialError:
+    current: BaseException | None = exc
+    seen = set()
+    while current is not None and id(current) not in seen:
+        if getattr(current, 'winerror', None) == 8:
+            return CredentialStoreFull()
+        seen.add(id(current))
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    return CredentialError(fallback)
+
+
 def _credential_local_directory(path: Path, *, repair: bool) -> None:
     if path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction()):
         raise ValueError('linked credential directory')
@@ -139,8 +158,8 @@ class CredentialStore:
     def _get(self, account: str) -> str | None:
         try:
             value = self._backend.get_password(self._service(account), account)
-        except Exception:
-            raise CredentialError('OS credential store is unavailable') from None
+        except Exception as exc:
+            raise _backend_error(exc, 'OS credential store is unavailable') from None
         if value is not None and not isinstance(value, str):
             raise CredentialError('OS credential record has an invalid type')
         return value
@@ -148,8 +167,8 @@ class CredentialStore:
     def _set(self, account: str, value: str) -> None:
         try:
             self._backend.set_password(self._service(account), account, value)
-        except Exception:
-            raise CredentialError('OS credential write could not be confirmed') from None
+        except Exception as exc:
+            raise _backend_error(exc, 'OS credential write could not be confirmed') from None
         if self._get(account) != value:
             raise CredentialError('OS credential store did not persist the record')
 
@@ -158,8 +177,8 @@ class CredentialStore:
             return
         try:
             self._backend.delete_password(self._service(account), account)
-        except Exception:
-            raise CredentialError('OS credential cleanup is incomplete') from None
+        except Exception as exc:
+            raise _backend_error(exc, 'OS credential cleanup is incomplete') from None
         if self._get(account) is not None:
             raise CredentialError('OS credential cleanup could not be confirmed')
 
@@ -291,19 +310,36 @@ class CredentialStore:
                     return
             generation = uuid.uuid4().hex
             service = self._service(name)
-            with mutation(profile_for(service, name), 'credential', service, name, generation, root=self._local):
-                self._recover_pending(name, previous)
-                self._clean(name, previous.get('retired', []) if previous else [])
-                chunks = [text[i:i + _CHUNK] for i in range(0, len(text), _CHUNK)]
-                manifest = {'schema': _SCHEMA, 'generation': generation, 'chunks': len(chunks),
-                            'digest': hashlib.sha256(text.encode()).hexdigest(), 'retired': []}
-                self._set(name + '.pending', json.dumps(manifest))
-                for index, chunk in enumerate(chunks):
-                    self._set(self._account(name, generation, index), chunk)
-                retired = ([{'generation': previous['generation'], 'chunks': previous['chunks']}]
-                           if previous and previous.get('deleted') is not True else [])
-                self._set(name, json.dumps({**manifest, 'retired': retired}))
-                self._remove(name + '.pending')
+            chunks = [text[i:i + _CHUNK] for i in range(0, len(text), _CHUNK)]
+            manifest = {'schema': _SCHEMA, 'generation': generation, 'chunks': len(chunks),
+                        'digest': hashlib.sha256(text.encode()).hexdigest(), 'retired': []}
+            retired = ([{'generation': previous['generation'], 'chunks': previous['chunks']}]
+                       if previous and previous.get('deleted') is not True else [])
+            with mutation(profile_for(service, name), 'credential', service, name, generation,
+                          root=self._local) as cancel:
+                staging = False
+                try:
+                    self._recover_pending(name, previous)
+                    self._clean(name, previous.get('retired', []) if previous else [])
+                    staging = True
+                    self._set(name + '.pending', json.dumps(manifest))
+                    for index, chunk in enumerate(chunks):
+                        self._set(self._account(name, generation, index), chunk)
+                    self._set(name, json.dumps({**manifest, 'retired': retired}))
+                    self._remove(name + '.pending')
+                except CredentialError:
+                    try:
+                        if not staging:
+                            cancel(None, False, True)
+                        elif self._head(name) == previous:
+                            self._clean(name, [manifest])
+                            self._remove(name + '.pending')
+                            cancel(previous.get('generation') if previous else None,
+                                   previous is not None and previous.get('deleted') is True, False)
+                    except Exception:
+                        # The first publication failure is the one the caller needs.
+                        pass
+                    raise
 
     def delete(self, name: str) -> None:
         from catchup_core.recovery_registry import mutation, profile_for
@@ -313,13 +349,21 @@ class CredentialStore:
             head = self._head(name)
             service = self._service(name)
             with mutation(profile_for(service, name), 'credential', service, name, uuid.uuid4().hex,
-                          root=self._local, deleted=True):
+                          root=self._local, deleted=True) as cancel:
                 if head is None:
                     self._recover_pending(name, None)
                     return
                 retired = head.get('retired', []) + ([] if head.get('deleted') is True else
                                                     [{'generation': head['generation'], 'chunks': head['chunks']}])
-                self._set(name, json.dumps({'schema': _SCHEMA, 'deleted': True, 'retired': retired}))
+                try:
+                    self._set(name, json.dumps({'schema': _SCHEMA, 'deleted': True, 'retired': retired}))
+                except CredentialStoreFull:
+                    try:
+                        if self._head(name) == head:
+                            cancel(head.get('generation'), head.get('deleted') is True, False)
+                    except Exception:
+                        pass
+                    raise
                 self._recover_pending(name, None)
                 self._clean(name, retired)
                 self._set(name, json.dumps({'schema': _SCHEMA, 'deleted': True, 'retired': []}))

@@ -143,7 +143,7 @@ if os.environ.get("TEST_CONNECTOR") == "capped":
 if not os.environ.get("TEST_REAL"):
     foundation.get_private_key = lambda: "AGE-SECRET-KEY-SYNTHETIC"
     preflight.run_preflight = lambda *args, **kwargs: []
-    skill_runner.main = lambda: None
+    skill_runner.main = lambda **kwargs: None
 if os.environ.get("TEST_GFS_OK"):
     backup.backup_snapshot = lambda *args, **kwargs: 1
     state_guard.mirror_gfs = lambda: (0, "ok")
@@ -152,10 +152,10 @@ if os.environ.get("TEST_MIRROR_FAIL"):
 if os.environ.get("TEST_PROTECT_EMPTY"):
     state_guard.protect = lambda run: {"protected": False, "warnings": []}
 if os.environ.get("TEST_START_WRITES"):
-    def start_writes():
+    def start_writes(**kwargs):
         for name in ("home_intelligence.md", "home_iot.md"):
             (root / "state" / name).write_text("# Synthetic owned step\n", encoding="utf-8")
-        (root / "state" / "radar_backlog.yaml").write_text("signals: []\n", encoding="utf-8")
+        (root / "state" / "watch_backlog.yaml").write_text("signals: []\n", encoding="utf-8")
         (root / "state" / "goals.md").write_text("outside edit during start\n", encoding="utf-8")
     skill_runner.main = start_writes
 if os.environ.get("TEST_HOOK"):
@@ -377,6 +377,119 @@ def test_finish_writes_one_factual_privacy_footer(install, draft_text):
     assert "PII: Final Briefing passed the document scan." in result["text"]
     assert "zero leaks confirmed" not in result["text"]
     assert result["text"] in _text(_archive(install)[0])
+
+
+def test_catchup_radar_uses_current_evidence_and_does_not_repeat(install, monkeypatch):
+    config = install.root / "config" / "artha_config.yaml"
+    config.write_text(
+        "enhancements:\n  pr_manager:\n    ai_trend_radar:\n      enabled: true\n"
+        "      relevance_keywords: [AI]\n      surface_threshold: 0\n", encoding="utf-8",
+    )
+    (install.root / "tmp" / "stale.jsonl").write_text('{"source":"rss_feed","subject":"Stale AI"}\n')
+    with monkeypatch.context() as context:
+        context.setenv("TEST_HOOK", """
+catchup._eligibility = lambda: "synthetic read-only"
+catchup._radar = lambda path: event("unexpected-radar")
+""")
+        _, passive = install.call("first", ["start"])
+    assert passive["outcome"] == "read_only"
+    assert "unexpected-radar" not in install.events()
+    monkeypatch.setenv("TEST_HOOK", """
+from email.utils import formatdate
+from time import time
+feed_read = SyntheticFeed.read
+SyntheticFeed.read = lambda self: feed_read(self).replace(
+    b"Tue, 22 Dec 2026 12:00:00 GMT", formatdate(time() - 60, usegmt=True).encode("ascii"),
+)
+preflight._write_device_context = lambda: None
+original_collect = catchup._collect
+def collect_with_radar(run):
+    result = original_collect(run)
+    event("radar-evidence-ready")
+    path = Path(result["evidence_path"])
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"catchup_radar_source": "rss_feed", "subject": "Synthetic AI guide"}) + "\\n")
+    return result
+catchup._collect = collect_with_radar
+original_radar = catchup._radar
+def snapshot_files():
+    return {p: p.read_bytes() for folder in ("tmp", "state")
+            for p in (root / folder).rglob("*") if p.is_file()}
+def observed_radar(path):
+    event("radar")
+    before = snapshot_files()
+    result = original_radar(path)
+    assert snapshot_files() == before
+    return result
+catchup._radar = observed_radar
+""")
+    def radar_files():
+        return {p.relative_to(install.root): p.read_bytes() for folder in ("tmp", "state")
+                for p in (install.root / folder).rglob("*") if p.is_file()
+                and (folder == "tmp" or any(word in p.name for word in ("radar", "trend", "experiment")))}
+    before = radar_files()
+    run = _ready(install)
+    assert install.events().index("radar-evidence-ready") < install.events().index("radar")
+    evidence = [json.loads(line) for line in Path(run["evidence"]).read_text().splitlines()]
+    assert any(row.get("subject") == "Synthetic item" and row.get("catchup_radar_source") == "rss_feed"
+               for row in evidence)
+    seen = install.root / "first" / "catchup-radar-seen.json"
+    assert not seen.exists()
+    draft = install.draft("first", run["run_id"])
+    args = ["finish", "--run-id", run["run_id"], "--briefing", draft]
+    assert install.command("first", args, kill="protect:before").returncode == 86
+    assert not seen.exists()
+    first = _finish(install, run)
+    assert "## AI Trend Radar\n" in first["text"] and "Synthetic AI guide" in first["text"]
+    assert "Stale AI" not in first["text"]
+    _, replay = install.call("first", args)
+    assert replay["text"] == first["text"]
+    assert len(json.loads(seen.read_text())) == 1
+    assert "AI Trend Radar" not in _finish(install, _ready(install))["text"]
+    assert radar_files() == before
+
+
+@pytest.mark.parametrize("config,unsafe_title,expected", [
+    ("enabled: true\n      relevance_keywords: invalid", False, "AI Trend Radar failed; no ideas today."),
+    ("enabled: false", False, ""),
+    ("enabled: true\n      relevance_keywords: [AI]\n      surface_threshold: 0",
+     True, "AI Trend Radar failed; no ideas today."),
+])
+def test_catchup_radar_config_and_final_scan(install, monkeypatch, config, unsafe_title, expected):
+    (install.root / "config" / "artha_config.yaml").write_text(
+        "enhancements:\n  pr_manager:\n    ai_trend_radar:\n      " + config + "\n", encoding="utf-8",
+    )
+    if unsafe_title:
+        monkeypatch.setenv("TEST_HOOK", """
+import planning_signals
+check = planning_signals.check_final_text
+def reject_radar_title(text):
+    if "Synthetic AI guide" in text:
+        raise ValueError("synthetic scan rejection")
+    check(text)
+planning_signals.check_final_text = reject_radar_title
+catchup._radar = lambda path: {"a" * 64: "Synthetic AI guide"}
+""")
+    output = _finish(install, _ready(install))["text"]
+    assert "Synthetic AI guide" not in output
+    assert [line for line in output.splitlines() if "AI Trend Radar" in line] == ([expected] if expected else [])
+    assert not (install.root / "first" / "catchup-radar-seen.json").exists()
+
+
+def test_catchup_radar_worker_timeout_does_not_prevent_finish(install, monkeypatch):
+    monkeypatch.setenv("TEST_HOOK", """
+from lib import bounded_process
+from subprocess import TimeoutExpired
+original_bounded = bounded_process.run_bounded
+def timeout_radar(command, **kwargs):
+    if "catchup_worker" in " ".join(command):
+        assert 0 < kwargs["timeout"] <= 5
+        raise TimeoutExpired(command, kwargs["timeout"])
+    return original_bounded(command, **kwargs)
+bounded_process.run_bounded = timeout_radar
+""")
+    output = _finish(install, _ready(install))["text"]
+    assert "AI Trend Radar failed; no ideas today." in output
 
 
 def test_rss_loss_is_acknowledged_only_after_saved_briefing(install, monkeypatch):
@@ -716,7 +829,7 @@ def test_f2_start_digests_exclude_owned_steps_but_name_hand_edits(install):
     result = _finish(install, run)
     assert "home_intelligence.md" not in result["text"]
     assert "home_iot.md" not in result["text"]
-    assert "radar_backlog.yaml" not in result["text"]
+    assert "watch_backlog.yaml" not in result["text"]
     assert "state/goals.md changed outside this Catch-up; included in this backup." in result["text"]
     assert b"outside edit during start\n" in [data.replace(b"\r\n", b"\n") for data in _backed_up(install, "goals.md")]
     assert "outside edit during start" in goals.read_text(encoding="utf-8")
@@ -778,7 +891,7 @@ def test_finish_names_hand_changes_made_during_start(install):
     driver.write_text(driver.read_text(encoding="utf-8").replace(
         'if os.environ.get("TEST_ENCRYPTED"):',
         'if os.environ.get("TEST_HAND_CHANGES"):\n'
-        '    def hand_changes():\n'
+        '    def hand_changes(**kwargs):\n'
         '        (root / "state" / "note_0.md").unlink()\n'
         '        (root / "state" / "note_1.md").write_text("# Edited by hand\\n", encoding="utf-8")\n'
         '        (root / "state" / "added.md").write_text("# Added by hand\\n", encoding="utf-8")\n'
@@ -802,7 +915,7 @@ def _backed_up(install: Install, name: str) -> list[bytes]:
 
 # Runs inside the real ``start``: ``during`` as a skill, ``after`` between the digest and the answer.
 _START_HOOK = """
-def during(): {during}
+def during(**kwargs): {during}
 skill_runner.main = during
 digest = catchup._write_digest
 def after(*args):
@@ -973,7 +1086,7 @@ def test_f4_powershell_runs_documented_catchup_commands(install):
         "import foundation, preflight, skill_runner\n"
         "foundation.get_private_key=lambda: 'AGE-SECRET-KEY-SYNTHETIC'\n"
         "preflight.run_preflight=lambda *args, **kwargs: []\n"
-        "skill_runner.main=lambda: None\n", encoding="utf-8")
+        "skill_runner.main=lambda **kwargs: None\n", encoding="utf-8")
     (install.root / "config" / "connectors.yaml").write_text("connectors: {}\n", encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(
                (str(install.root), str(install.root / "scripts"), *site.getsitepackages())),

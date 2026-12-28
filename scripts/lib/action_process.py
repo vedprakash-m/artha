@@ -102,9 +102,12 @@ def execute(module: str, proposal: ActionProposal, timeout: int, *, runner=_DEFA
                                      'Current evidence authorization is unavailable; review again.')
     try:
         credentials = prepare(module, proposal, timeout, operation=operation, since=since)
-    except CredentialCapabilityError:
-        return _pre_dispatch_failure(queue_path, proposal, operation,
-                                     'Action credentials unavailable; authenticate through setup.')
+    except CredentialCapabilityError as exc:
+        from lib.credentials import CredentialStoreFull
+
+        message = (CredentialStoreFull.message if str(exc) == CredentialStoreFull.message
+                   else 'Action credentials unavailable; authenticate through setup.')
+        return _pre_dispatch_failure(queue_path, proposal, operation, message)
     try:
         authority = _authorize(queue_path, proposal, operation, consume=False)
     except _NoReceipt:

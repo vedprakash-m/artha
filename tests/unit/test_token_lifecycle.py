@@ -37,6 +37,106 @@ def credential_store(tmp_path, monkeypatch):
     return store
 
 
+def _full_store(*_args):
+    error = OSError("synthetic backend detail")
+    error.winerror = 8
+    raise error
+
+
+def test_full_store_reason_reaches_graph_auth_preflight_and_coverage(
+    credential_store, monkeypatch, msgraph_health_registry,
+):
+    import pipeline
+    import setup_msgraph_oauth as graph
+    from lib import auth, local_paths
+    from lib.credentials import CredentialStoreFull
+
+    credential_store.write("msgraph.personal", {
+        "access_token": "synthetic-old", "refresh_token": "synthetic-refresh",
+        "_artha_client_id": "synthetic-client", "expiry": "2000-01-01T00:00:00Z",
+    })
+    monkeypatch.setattr(credential_store._backend, "set_password", _full_store)
+    monkeypatch.setattr(graph, "_acquire_token_silent", lambda *_a, **_kw: {
+        "access_token": "synthetic-new", "expires_in": 3600,
+    })
+    for read in (graph.ensure_valid_token, auth.load_msgraph_token):
+        with pytest.raises(CredentialStoreFull) as failure:
+            read()
+        assert str(failure.value) == CredentialStoreFull.message
+    check = pf.check_msgraph_token(connector_name=msgraph_health_registry)
+    assert not check.passed and check.message == CredentialStoreFull.message
+    assert check.reason == "credential_refresh_failed" and not check.fix_hint
+
+    row = {"name": msgraph_health_registry, "surface": "personal", "provider": "microsoft",
+           "auth": {"method": "oauth2", "token_file": ".tokens/msgraph-token.json"},
+           "fetch": {"handler": "connectors.msgraph_email"}}
+    cfg = {"connectors": {msgraph_health_registry: row}}
+    monkeypatch.setattr(local_paths, "pipeline_authorization_allowed", lambda _: True)
+    monkeypatch.setattr(pipeline, "_current_connector_binding", lambda *_: row)
+    monkeypatch.setattr(pipeline, "_load_handler", lambda _: object())
+    coverage = {}
+    assert pipeline._plain_collect(cfg, "2030-01-01T00:00:00Z", None, None, None, False, None,
+                                   collection_result=coverage) == 3
+    assert coverage["results"][msgraph_health_registry]["error"] == CredentialStoreFull.message
+
+
+def test_full_store_reason_reaches_google_preflight_and_coverage_without_retry(credential_store, monkeypatch):
+    from types import SimpleNamespace
+
+    import google_auth as google
+    import pipeline
+    from lib.connector_coverage import CoverageCollector
+    from lib.credentials import CredentialStoreFull
+    from preflight import oauth_checks
+
+    service = "gcal-oauth-token"
+    credential_store.write("google." + service, {
+        "token": "synthetic-old", "refresh_token": "synthetic-refresh", "expiry": "2000-01-01T00:00:00Z",
+        "scopes": google.CALENDAR_READ_ONLY_SCOPES,
+    })
+    monkeypatch.setattr(google, "_credential_store", lambda: credential_store)
+    monkeypatch.setattr(credential_store._backend, "set_password", _full_store)
+    calls = []
+
+    def refresh(creds, _request):
+        calls.append(True)
+        creds.expiry = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)
+        creds._granted_scopes = tuple(google.CALENDAR_READ_ONLY_SCOPES)
+
+    monkeypatch.setattr(google.Credentials, "refresh", refresh)
+    monkeypatch.setattr(oauth_checks, "_credential_connector_denial",
+                        lambda *_a, **_kw: oauth_checks._AuthorizedCredential(service))
+    with pytest.raises(CredentialStoreFull) as failure:
+        google.get_calendar_credentials(read_only=True)
+    assert str(failure.value) == CredentialStoreFull.message
+    check = oauth_checks.check_token_freshness("Calendar", ".tokens/gcal-token.json")
+    assert not check.passed and check.message == CredentialStoreFull.message
+    assert check.reason == "credential_refresh_failed" and not check.fix_hint
+    count = len(calls)
+    coverage = CoverageCollector()
+    handler = SimpleNamespace(fetch=lambda **_: google.get_calendar_credentials(read_only=True))
+    _, _, _, error = pipeline._fetch_one("google_calendar", handler, {}, {}, {"max_attempts": 2},
+                                        since="2030-01-01T00:00:00Z", coverage=coverage)
+    assert len(calls) == count + 1
+    assert error == coverage.runs[0].error == CredentialStoreFull.message
+
+
+@pytest.mark.parametrize("gmail_store_full", [False, True])
+def test_gmail_coverage_reports_capacity_only_when_observed_in_same_run(monkeypatch, gmail_store_full):
+    import pipeline
+    from lib import local_paths
+    from lib.credentials import CredentialStoreFull
+
+    cfg = {"connectors": {"gmail": {"surface": "personal", "fetch": {"handler": "connectors.google_email"}}}}
+    monkeypatch.setattr(local_paths, "pipeline_authorization_allowed", lambda _: True)
+    monkeypatch.setattr(pipeline, "fetch_single", lambda *_a, **_kw: ([], 0.0, "credential_expired"))
+    coverage = {}
+    assert pipeline._plain_collect(cfg, "2030-01-01T00:00:00Z", None, None, None, False, None,
+                                   collection_result=coverage, gmail_store_full=gmail_store_full) == 3
+    expected = CredentialStoreFull.message if gmail_store_full else "credential_expired"
+    assert coverage["results"]["gmail"]["error"] == expected
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

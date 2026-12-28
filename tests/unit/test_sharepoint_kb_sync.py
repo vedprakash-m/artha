@@ -381,6 +381,22 @@ class TestSync:
         fetch.assert_not_called()
         get_kb.assert_not_called()
 
+    def test_full_work_store_is_reported_without_using_provider(self, tmp_path, monkeypatch):
+        import setup_msgraph_oauth
+        from lib.credentials import CredentialStoreFull
+
+        def full(*, work):
+            assert work is True
+            raise CredentialStoreFull()
+
+        monkeypatch.setattr(sks, "_load_sp_config", self._sp_cfg)
+        monkeypatch.setattr(setup_msgraph_oauth, "ensure_valid_token", full)
+        with patch("connectors.msgraph_sharepoint.fetch") as fetch, patch.object(sks, "get_kb") as get_kb:
+            stats = sks.sync(artha_dir=tmp_path)
+        assert stats["errors"] == [CredentialStoreFull.message]
+        fetch.assert_not_called()
+        get_kb.assert_not_called()
+
     def test_missing_configuration_is_an_error_without_loading_credentials(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sks, "_CONFIG_FILE", tmp_path / "missing.yaml")
         with patch.object(sks, "_load_token") as token:

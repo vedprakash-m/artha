@@ -204,6 +204,19 @@ def test_short_lived_provider_token_is_not_passed_to_a_child(sources, monkeypatc
         broker.prepare('actions.reminder_create', proposal(), 30)
 
 
+def test_full_store_action_credentials_preserve_diagnostic(monkeypatch):
+    import setup_msgraph_oauth as graph
+    from lib.credentials import CredentialStoreFull
+
+    def full(**_):
+        raise CredentialStoreFull()
+
+    monkeypatch.setattr(graph, 'ensure_valid_token', full)
+    with pytest.raises(broker.CredentialCapabilityError) as failure:
+        broker.prepare('actions.reminder_create', proposal(), 30)
+    assert str(failure.value) == CredentialStoreFull.message
+
+
 @pytest.mark.parametrize('expiry', [None, 'invalid', '2026-01-01T12:00:00'])
 def test_provider_expiry_must_be_unambiguous_and_valid(expiry):
     item = capability(records={'msgraph.personal': {'access_token': 'synthetic-token', 'expiry': expiry}})

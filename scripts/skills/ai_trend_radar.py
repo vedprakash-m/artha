@@ -23,11 +23,13 @@ Design constraints:
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
 import os
 import re
 import sys
+from email.utils import getaddresses, parseaddr
 from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
@@ -223,11 +225,13 @@ def _employer_match(text: str) -> bool:
     return isinstance(terms, list) and any(isinstance(term, str) and term and re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I) for term in terms)
 
 
-def _score_signal(text: str) -> float:
+def _score_signal(text: str, employer_terms: list[str] | None = None) -> float:
     score = 0.0
     if _PAT_TRYABLE.search(text):
         score += _SCORE_TRYABLE_ARTIFACT
-    if _employer_match(text):
+    if (_employer_match(text) if employer_terms is None else any(
+        re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I) for term in employer_terms if term
+    )):
         score += _SCORE_EMPLOYER_STACK
     if _PAT_HOWTO.search(text):
         score += _SCORE_HOWTO
@@ -503,6 +507,149 @@ def _is_ai_relevant(text: str, relevance_keywords: list[str]) -> bool:
     return any(kw.lower() in text_lower for kw in relevance_keywords)
 
 
+def _item_score(item: dict, text: str, topics: list, employer_terms: list[str] | None = None) -> tuple:
+    boost, topic_match = _apply_topic_boost(text, topics)
+    topic_bonus = _SCORE_TOPIC_MATCH if topic_match and _has_artifact_evidence(text) else 0
+    community = item.get("community_score", 0)
+    bonus = (_SCORE_COMMUNITY_HIGH if community >= 100 else
+             _SCORE_COMMUNITY_MED if community >= 30 else 0)
+    return _score_signal(text, employer_terms) + boost + topic_bonus + bonus, topic_match
+
+
+def _single_address(value: str) -> str:
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return ""
+    parsed = parseaddr(value)
+    if getaddresses([value]) != [parsed]:
+        return ""
+    address = parsed[1]
+    return address.casefold() if re.fullmatch(r"[^@\s<>()\",;:]+@[^@\s<>()\",;:]+", address) else ""
+
+
+def _plain_idea_title(value: str) -> str:
+    value = re.sub(r"<[^>]*>", " ", html.unescape(value))
+    value = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", value)
+    value = re.sub(r"\b(?:\w+://|mailto:|www\.)\S+|\S+\.[a-z]{2,}/\S*", " ", value, flags=re.I)
+    value = re.sub(r"\.(?=[^\s\d])", " ", value.replace("\u2019", "'"))
+    value = " ".join("".join(
+        char if char.isalnum() or char in " -+(),'.:?!&/%$" else " " for char in value
+    ).split())[:100].rstrip()
+    if re.search(r"\b(?:ignore|override|disregard|forget)\b.{0,45}\b(?:instructions?|prompt|rules?)\b",
+                 value, re.I):
+        return ""
+    return value
+
+
+_CATCHUP_ANGLES = {  # category -> (when it can be tried, otherwise)
+    "model_release": ("AI project: Run one of your own tasks on it and on your current model, then compare.",
+                      "LinkedIn post: Say what this model changes for people who build with AI, and what it does not."),
+    "framework_update": ("AI project: Rebuild one small existing workflow with it and note what gets simpler.",
+                         "LinkedIn post: Explain when a team should adopt this, and when it should wait."),
+    "tool_release": ("AI project: Use it on one real task for an hour and measure the time saved.",
+                     "LinkedIn post: Describe the problem this tool solves and who should skip it."),
+    "tutorial": ("AI project: Follow the steps with your own data and record where they break.",
+                 "LinkedIn post: Share the one step most people would get wrong, and why."),
+    "technique": ("AI project: Build a small prototype and measure one result.",
+                  "LinkedIn post: Explain one practical takeaway and its trade-offs."),
+    "research": ("AI project: Reproduce the main claim at small scale.",
+                 "LinkedIn post: Put the finding in plain words and say what it means at work."),
+}
+
+
+def catchup_ideas(records, config: dict, already_shown: set[str]) -> list[dict]:
+    """Rank current, admitted newsletter and RSS evidence without reading or writing State."""
+    senders, keywords, blocked, employer_terms = (
+        config.get(key) or [] for key in ("newsletter_senders", "relevance_keywords", "blocked_terms", "employer_terms")
+    )
+    if any(not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values)
+           for values in (senders, keywords, blocked, employer_terms)):
+        raise ValueError("Radar configuration requires lists of strings")
+    threshold = config.get("surface_threshold", 0.5)
+    try_threshold = config.get("try_worthy_threshold", 0.6)
+    max_ideas = config.get("max_signals_per_week", 5)
+    if (any(type(value) not in (int, float) or not 0 <= value <= 1 for value in (threshold, try_threshold))
+            or type(max_ideas) is not int or max_ideas < 0):
+        raise ValueError("Radar scoring configuration is invalid")
+    addresses = {_single_address(v) for v in senders if v == parseaddr(v)[1]} - {""}
+    blocked = [term.lower() for term in blocked]
+    signals = {}
+    for row in records:
+        source = row.get("catchup_radar_source")
+        # Gmail only emits records after admission and destination privacy checks.
+        if source not in ("gmail", "rss_feed") or row.get("held") or row.get("refused"):
+            continue
+        if source == "gmail" and _single_address(row.get("from", "")) not in addresses:
+            continue
+        subject, raw_title = row.get("subject", ""), row.get("title", "")
+        body, description = row.get("body", "")[:500], row.get("description", "")[:500]
+        if not _is_ai_relevant(f"{subject} {raw_title} {body}", keywords):
+            continue
+        title = _plain_idea_title((subject or raw_title)[:500])
+        if not title or any(term in f"{subject} {raw_title} {body} {description} {title}".lower()
+                            for term in blocked):
+            continue
+        idea_id = hashlib.sha256(title.casefold().encode()).hexdigest()
+        if idea_id in already_shown:
+            continue
+        if idea_id in signals:
+            signals[idea_id].seen_in += 1
+            continue
+        summary = _extract_summary(row)
+        text = f"{_extract_topic_from_item(row)} {summary}"
+        score, topic = _item_score(row, text, config.get("topics_of_interest") or [], employer_terms)
+        origin = row.get("from", "")
+        label = "RSS" if source == "rss_feed" else "Gmail newsletter"
+        name = _plain_idea_title((origin.partition("<")[0] if source == "rss_feed" else parseaddr(origin)[0])[:100])
+        if name and not any(term in name.lower() for term in blocked):
+            label += f": {name}"
+        signals[idea_id] = AISignal(
+            id=idea_id, topic=title, category=_detect_category(text), sources=[label],
+            best_source_url="", summary=summary, detected_at="",
+            relevance_score=score, try_worthy=False, seen_in=1, topic_match=topic, warm_start=False,
+        )
+    for signal in signals.values():
+        if signal.seen_in >= 2:
+            signal.relevance_score += _SCORE_MULTI_SOURCE
+        signal.relevance_score = max(0.0, min(1.0, signal.relevance_score))
+        signal.try_worthy = _is_try_worthy(signal, try_threshold)
+    # The owner approved each newsletter by address, so those come before RSS.
+    ranked = sorted(signals.values(), reverse=True,
+                    key=lambda sig: (sig.sources[0].startswith("Gmail"), sig.relevance_score))
+    return [
+        {"id": sig.id, "title": sig.topic, "source": sig.sources[0],
+         "angle": _CATCHUP_ANGLES[sig.category][0 if sig.try_worthy else 1]}
+        for sig in [sig for sig in ranked if sig.relevance_score >= threshold][:min(3, max_ideas)]
+    ]
+
+
+def catchup_worker(evidence: Path, seen: Path) -> None:
+    from lib.catchup import _radar_seen
+
+    root = Path(__file__).resolve().parents[2]
+    directory = root / "config"
+    try:
+        config = load_config("artha_config", _config_dir=str(directory), strict=True)
+    except FileNotFoundError:
+        config = {}
+    radar = config.get("enhancements", {}).get("pr_manager", {}).get("ai_trend_radar", {})
+    enabled = radar.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("Radar enabled must be a boolean")
+    if not enabled:
+        print("[]")
+        return
+    profile = load_config("user_profile", _config_dir=str(directory), strict=True)
+    config = {**radar, "blocked_terms": profile.get("employment", {}).get("confidential_terms", []) or [],
+              "employer_terms": profile.get("private_overrides", {}).get("employer_terms", []),
+              "topics_of_interest": _parse_state_frontmatter(
+                  root / "state" / "ai_trend_radar.md").get("topics_of_interest") or []}
+    if evidence.is_symlink() or not evidence.is_file():
+        raise ValueError("Radar evidence unavailable")
+    with evidence.open(encoding="utf-8") as rows:
+        ideas = catchup_ideas((json.loads(row) for row in rows if row.strip()), config, set(_radar_seen(seen)))
+        print(json.dumps(ideas, ensure_ascii=False))
+
+
 def _parse_state_frontmatter(state_path: Path) -> dict:
     """Parse YAML frontmatter from a Markdown state file."""
     try:
@@ -776,23 +923,7 @@ class AITrendRadarSkill(BaseSkill):
                     existing.detected_at = detected
                     existing.best_source_url = url or existing.best_source_url
             else:
-                base_score = _score_signal(text_for_scoring)
-                boost, topic_match = _apply_topic_boost(text_for_scoring, topics)
-                # Topic match bonus only applies when the signal has hands-on
-                # evidence — prevents opinion pieces from riding topic keywords
-                # into try-worthy territory.
-                has_artifact = _has_artifact_evidence(text_for_scoring)
-                topic_match_bonus = _SCORE_TOPIC_MATCH if (topic_match and has_artifact) else 0.0
-
-                # Community validation bonus (HN score, dev.to reactions, GH stars)
-                community = item.get("community_score", 0)
-                if community >= 100:
-                    community_bonus = _SCORE_COMMUNITY_HIGH
-                elif community >= 30:
-                    community_bonus = _SCORE_COMMUNITY_MED
-                else:
-                    community_bonus = 0.0
-
+                score, topic_match = _item_score(item, text_for_scoring, topics)
                 signal = AISignal(
                     id=sig_id,
                     topic=topic[:120],
@@ -801,7 +932,7 @@ class AITrendRadarSkill(BaseSkill):
                     best_source_url=url,
                     summary=_extract_summary(item),
                     detected_at=detected,
-                    relevance_score=base_score + boost + topic_match_bonus + community_bonus,
+                    relevance_score=score,
                     try_worthy=False,  # computed after merge
                     seen_in=1,
                     topic_match=topic_match,

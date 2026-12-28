@@ -422,7 +422,7 @@ def _run_work_skill(skill_name: str, artha_dir: Path) -> Dict[str, Any]:
     return _run_skill(skill_name, artha_dir, surface="work")
 
 
-def main():
+def main(*, catchup: bool = False):
     if _TRACE_AVAILABLE:  # AFW-11: tag all skill log events with a session trace ID
         _begin_session_trace()
     import argparse
@@ -492,7 +492,7 @@ def main():
     else:
         enabled_skills = [
             name for name, cfg in config.get("skills", {}).items()
-            if should_run(name, config, cache)
+            if not (catchup and name == "ai_trend_radar") and should_run(name, config, cache)
         ]
 
     if not enabled_skills:
@@ -625,9 +625,8 @@ def main():
     if "ai_trend_radar" in enabled_skills:
         write_radar_trend_scan_bridge()
 
-    # Bridge: seed gallery.yaml with LinkedIn ideas from radar backlog (runs always —
-    # backlog persists across radar cycles, so new cards can be seeded any run)
-    write_radar_content_cards()
+    if not catchup:
+        write_radar_content_cards()
 
     # Write timing metrics (deprecated — timing now in unified cache health sub-dict).
     # Kept for backward compatibility with any external tooling that reads the file.

@@ -84,6 +84,7 @@ from lib.capability_scope import (
     connector_registration_error,
 )
 from lib.local_paths import _pipeline_plan_revision, local_dir_path, pipeline_checkpoint_path
+from lib.credentials import CredentialStoreFull
 from lib import pipeline_exit
 from lib.cli_base import StrictArgumentParser
 
@@ -1547,7 +1548,8 @@ def _fetch_one(
     except Exception as exc:
         elapsed = time.monotonic() - t0
         error = str(exc)
-        if deadline is not None and time.monotonic() >= deadline - 0.01:
+        if (not isinstance(exc, CredentialStoreFull) and deadline is not None
+                and time.monotonic() >= deadline - 0.01):
             error = (
                 f"{error}; shared collection deadline exhausted"
                 if name == "outlookctl_mail" and error.startswith("outlookctl_mail:")
@@ -2011,6 +2013,8 @@ def _fetch_single(
             else:
                 resolved_auth = load_auth_context(current_cfg)
         except PermissionError as exc:
+            return ([], 0.0, str(exc))
+        except CredentialStoreFull as exc:
             return ([], 0.0, str(exc))
         except Exception as exc:
             if surface == "work" and connector_name in _WORK_BOUND_FETCH_CONNECTORS:
@@ -2688,7 +2692,7 @@ def _collection_status(name: str, error: str | None) -> dict:
 
 
 def _plain_collect(cfg, since, sources, exclusions, output_path, verbose, deadline,
-                   *, collection_result=None, fetch_positions=None, fetch_end=None):
+                   *, collection_result=None, fetch_positions=None, fetch_end=None, gmail_store_full=False):
     from lib.connector_coverage import CoverageCollector, configured_inventory
     from lib.local_paths import pipeline_authorization_allowed
     from lib.state_writer import write_atomic
@@ -2744,12 +2748,28 @@ def _plain_collect(cfg, since, sources, exclusions, output_path, verbose, deadli
                 print(f"[pipeline] ERROR {name}: {exc}", file=sys.stderr)
                 continue
             if error is not None:
+                if name == "gmail" and gmail_store_full and re.search(r"\bcredential_expired\b", error):
+                    error = CredentialStoreFull.message
                 collector.unavailable(name, error, elapsed)
                 print(f"[pipeline] ERROR {name}: {error}", file=sys.stderr)
             else:
                 from lib.connector_coverage import ConnectorRun
                 collector.add(ConnectorRun(name, len(lines), 0, [], None, [], elapsed))
-            records.extend(lines)
+            if fetch_positions is not None:
+                from lib.capability_scope import canonical_handler_identity
+
+                binding = next(conn for conn in connectors if conn["name"] == name)
+                handler = canonical_handler_identity(binding, kind="connector")
+                radar_source = {"connectors.google_email": "gmail",
+                                "connectors.rss_feed": "rss_feed"}.get(handler)
+                for line in lines:
+                    row = json.loads(line)
+                    row.pop("catchup_radar_source", None)
+                    if radar_source:
+                        row["catchup_radar_source"] = radar_source
+                    records.append(json.dumps(row, ensure_ascii=False))
+            else:
+                records.extend(lines)
     for line in records:
         print(line, flush=True)
     if output_path is not None:
@@ -3509,7 +3529,7 @@ def run_pipeline(
         except Exception as exc:
             print(f"[pipeline] ERROR {name} auth: {exc}", file=sys.stderr)
             error_count += 1
-            _coverage.unavailable(name, f"auth failed: {exc}")
+            _coverage.unavailable(name, str(exc) if isinstance(exc, CredentialStoreFull) else f"auth failed: {exc}")
             continue
         if dry_run:
             print(f"[pipeline] DRY-RUN {name} — auth OK, skipping fetch", file=sys.stderr)
@@ -5511,6 +5531,8 @@ def _run_health_stage_bounded(
         return False, "authorization required"
     if error_class == "UnsupportedHealthProbeError":
         return False, "non-refreshing health probe unavailable"
+    if error_class == "CredentialStoreFull":
+        return False, CredentialStoreFull.message
     return False, f"{phase} failed ({error_class})"
 
 
@@ -6027,7 +6049,8 @@ def collect(run) -> dict:
     since = min(positions.values(), default=default)
     with contextlib.redirect_stdout(io.StringIO()):
         _plain_collect(cfg, since, None, None, evidence, False, None,
-                       collection_result=captured, fetch_positions=positions, fetch_end=fetch_end)
+                       collection_result=captured, fetch_positions=positions, fetch_end=fetch_end,
+                       gmail_store_full=run.get("gmail_store_full") is True)
     held_senders = []
     if positions.get("gmail"):
         from connectors.google_email import held_senders as gmail_held_senders

@@ -235,6 +235,7 @@ def main() -> None:
         sys.path.insert(0, scripts_dir)
 
     try:
+        from lib.credentials import CredentialStoreFull
         from setup_msgraph_oauth import ensure_valid_token
     except ImportError:
         print("ERROR: setup_msgraph_oauth.py not found in scripts/", file=sys.stderr)
@@ -243,6 +244,9 @@ def main() -> None:
     try:
         token_data   = ensure_valid_token()
         access_token = token_data["access_token"]
+    except CredentialStoreFull as exc:
+        print(exc.message, file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:
         print(f"ERROR: Could not get valid Graph token: {exc}", file=sys.stderr)
         print("Run: python scripts/setup_msgraph_oauth.py", file=sys.stderr)

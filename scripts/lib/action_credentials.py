@@ -16,7 +16,7 @@ from typing import Any, NoReturn
 
 from keyring.backend import KeyringBackend
 
-from lib.credentials import SERVICE, _CHUNK, _SCHEMA, system_keyring
+from lib.credentials import SERVICE, CredentialStoreFull, _CHUNK, _SCHEMA, system_keyring
 
 _SCHEMA_CAP = 'artha.action-credentials.v1'
 _RECORDS = {
@@ -93,6 +93,8 @@ def prepare(module: str, proposal: Any, timeout: int, *, operation: str = 'execu
             'expires_at': issued + timeout + 2, 'records': records, 'api_keys': api_keys}
         validate(capability, module, proposal, operation, since)
         return capability
+    except CredentialStoreFull as exc:
+        raise CredentialCapabilityError(exc.message) from None
     except Exception:
         raise CredentialCapabilityError('action credentials unavailable; retry or authenticate through explicit setup') from None
 

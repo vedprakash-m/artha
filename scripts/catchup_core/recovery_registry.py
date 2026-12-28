@@ -8,7 +8,7 @@ import platform
 import stat
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -412,8 +412,8 @@ def _record_lock(local: Path, path: Path, profile: str, service: str, account: s
 
 @contextmanager
 def mutation(profile: str, kind: str, service: str, account: str, generation: str, *,
-             root: Path | None = None, deleted: bool = False) -> Iterator[None]:
-    """Caller performs its existing native write and verified readback inside the context."""
+             root: Path | None = None, deleted: bool = False) -> Iterator[Callable[[str | None, bool, bool], None]]:
+    """Publish an intent; the caller can cancel it after verifying native rollback."""
     _identity(profile, kind, service, account, generation)
     if type(deleted) is not bool:
         raise RegistryError("deleted must be a boolean")
@@ -426,13 +426,43 @@ def mutation(profile: str, kind: str, service: str, account: str, generation: st
                 entry = _entry(document, service, account)
                 if entry is not None and entry["kind"] != kind:
                     raise RegistryError("dependency kind does not match")
+                prior = dict(entry) if entry is not None else None
                 if entry is None:
                     entry = {"kind": kind, "service": service, "account": account}
                     document["entries"].append(entry)
                 attempt = uuid.uuid4().hex
                 entry.update(generation=generation, state="pending", attempt=attempt)
                 _save(local, path, lock, document)
-            yield
+            cancelled = False
+
+            def cancel(previous_generation: str | None, was_deleted: bool, preserve_prior: bool) -> None:
+                nonlocal cancelled
+                with session_lock(lock):
+                    current = _load(path, profile)
+                    pending = _entry(current, service, account)
+                    if pending is None or pending["attempt"] != attempt or pending["state"] != "pending":
+                        raise RegistryError("registry mutation was superseded; stale cancellation refused")
+                    if prior is not None and (
+                        preserve_prior or (previous_generation is None and not was_deleted
+                                           and prior["state"] == "declared")
+                    ):
+                        pending.update(prior)
+                    elif previous_generation is None and not was_deleted:
+                        current["entries"].remove(pending)
+                    elif prior is not None and (
+                        (was_deleted and prior["state"] == "deleted")
+                        or (prior["state"] == "active" and prior["generation"] == previous_generation)
+                    ):
+                        pending.update(prior)
+                    else:
+                        pending.update(generation=previous_generation or generation,
+                                       state="deleted" if was_deleted else "active")
+                    _save(local, path, lock, current)
+                    cancelled = True
+
+            yield cancel
+            if cancelled:
+                return
             with session_lock(lock):
                 document = _load(path, profile)
                 entry = _entry(document, service, account)

@@ -172,7 +172,8 @@ def test_t55_fixed_cap_repeats_first_page_and_reports_same_durable_behind_since(
     monkeypatch.setattr(gmail, "held_senders", lambda: [])
 
     def collect(_cfg, since, _sources, _exclusions, _output, _verbose, _deadline, *,
-                collection_result, fetch_positions, fetch_end):
+                collection_result, fetch_positions, fetch_end, gmail_store_full):
+        assert gmail_store_full is False
         assert since == fetch_positions["gmail"] == old
         gmail.publish_run_plan(selection, since, fetch_end)
         with cc.CoverageCollector(["gmail"]).track("gmail") as observed:

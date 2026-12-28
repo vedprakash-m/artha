@@ -41,7 +41,7 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setattr("catchup_core.vault.find_age_bin", lambda: "test-age")
     monkeypatch.setattr("foundation.get_private_key", lambda: "test-key")
     monkeypatch.setattr("profile_loader.get", lambda *args: "UTC")
-    monkeypatch.setattr(catchup, "_preflight_writes", lambda: None)
+    monkeypatch.setattr(catchup, "_preflight_writes", lambda: (None, False))
     monkeypatch.setattr(catchup, "_skills", lambda: None)
     monkeypatch.setattr(catchup, "_collect", lambda run: {"results": {}})
     monkeypatch.setattr(catchup, "_propose", lambda run: None)
@@ -159,15 +159,21 @@ def test_finish_retries_same_run_after_device_policy_is_restored(workspace, monk
 
 
 def test_writable_preflight_leaves_advisories_nonblocking_and_skips_backup(monkeypatch):
+    from lib.credentials import CredentialStoreFull
+
     calls = []
 
     def run(**kwargs):
         calls.append(kwargs)
-        return [preflight.CheckResult("connector coverage", "P1", False, "No connection")]
+        return [
+            preflight.CheckResult("connector coverage", "P1", False, "No connection"),
+            preflight.CheckResult("Gmail token freshness", "P1", False, CredentialStoreFull.message,
+                                  reason=CredentialStoreFull.reason),
+        ]
 
     monkeypatch.setattr(preflight, "run_preflight", run)
     monkeypatch.setattr(preflight, "run_owned_writes", lambda: calls.append("maintenance"))
-    assert catchup._preflight_writes() is None
+    assert catchup._preflight_writes() == (None, True)
     assert calls == [{"quiet": True, "handoff_check": True, "skip_backup": True}, "maintenance"]
 
 

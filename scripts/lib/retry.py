@@ -44,6 +44,10 @@ def _is_retryable(
     codes: set[int],
     retryable_exceptions: tuple[type[Exception], ...] = (),
 ) -> bool:
+    from lib.credentials import CredentialStoreFull
+
+    if isinstance(exc, CredentialStoreFull):
+        return False
     status = _http_status(exc)
     if status is not None:
         return status in codes

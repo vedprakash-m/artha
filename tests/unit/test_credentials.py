@@ -414,6 +414,111 @@ class WindowsLayoutKeyring:
             raise RuntimeError('missing synthetic record')
 
 
+@pytest.mark.parametrize(('chunks', 'step'), [
+    (chunks, step) for chunks in (1, 5) for step in range(1, 2 * (chunks + 2) + 1)
+])
+def test_full_windows_store_cleans_only_unpublished_generation(tmp_path, monkeypatch, chunks, step):
+    from catchup_core.recovery_registry import snapshot
+
+    backend = WindowsLayoutKeyring(tmp_path / 'keyring.db')
+    local = tmp_path / 'local'
+    vault = credentials.CredentialStore(backend=backend, local=local)
+    name = 'msgraph.personal'
+    vault.write(name, {'fixture': 'retired'})
+    vault.write(name, {'fixture': 'current'})
+    previous = vault._head(name)
+    payload = {'fixture': 'x' * (1 if chunks == 1 else 4100)}
+    original_put = backend._put
+    attempts = 0
+
+    def full(target, account, value):
+        nonlocal attempts
+        attempts += 1
+        if attempts == step:
+            error = OSError('synthetic backend detail')
+            error.winerror = 8
+            raise RuntimeError('synthetic wrapper') from error
+        original_put(target, account, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, '_put', full)
+        with pytest.raises(credentials.CredentialError, match=r'^Windows credential store is full; free space, signing in again will not help$'):
+            vault.write(name, payload)
+
+    assert vault._head(name) == previous
+    assert vault.read(name) == {'fixture': 'current'}
+    assert vault._head(name + '.pending') is None
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(backend.native.path)) as db:
+        accounts = {json.loads(row[0])[0] for row in db.execute('SELECT value FROM records')}
+    assert accounts == {name, vault._account(name, previous['generation'], 0)}
+    entry, = snapshot('personal', root=local, require_review=False)['entries']
+    assert (entry['state'], entry['generation']) == ('active', previous['generation'])
+    vault.write(name, payload)
+    assert vault.read(name) == payload
+
+
+@pytest.mark.parametrize('head_state', ['published', 'unreadable', 'cleanup_failed', 'absent'])
+def test_full_store_cleanup_requires_readable_unchanged_head(tmp_path, monkeypatch, head_state):
+    from catchup_core.recovery_registry import snapshot
+
+    backend = WindowsLayoutKeyring(tmp_path / 'keyring.db')
+    local = tmp_path / 'local'
+    vault = credentials.CredentialStore(backend=backend, local=local)
+    name = 'msgraph.personal'
+    old, new = {'fixture': 'current'}, {'fixture': 'replacement'}
+    if head_state != 'absent':
+        vault.write(name, old)
+    put, get, remove = backend._put, backend.get_password, backend.delete_password
+    failed = False
+
+    def full(target, account, value):
+        nonlocal failed
+        if target == credentials.SERVICE and account == name:
+            if head_state == 'published':
+                put(target, account, value)
+            failed = True
+            error = OSError('synthetic backend detail')
+            error.winerror = 8
+            raise error
+        put(target, account, value)
+
+    def read(service, account):
+        if failed and account == name and head_state == 'unreadable':
+            raise OSError('synthetic read failure')
+        return get(service, account)
+
+    def delete(service, account):
+        if failed and head_state == 'cleanup_failed':
+            raise OSError('synthetic cleanup failure')
+        remove(service, account)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, '_put', full)
+        patch.setattr(backend, 'get_password', read)
+        patch.setattr(backend, 'delete_password', delete)
+        with pytest.raises(credentials.CredentialStoreFull) as failure:
+            vault.write(name, new)
+        assert str(failure.value) == credentials.CredentialStoreFull.message
+    entries = snapshot('personal', root=local, require_review=False)['entries']
+    if head_state == 'absent':
+        assert entries == []
+        assert vault._head(name + '.pending') is None
+        assert vault.read(name) is None
+    else:
+        intent, = entries
+        pending = vault._head(name + '.pending')
+        assert intent['state'] == 'pending'
+        assert pending['generation'] == intent['generation']
+        assert backend.get_password(credentials.SERVICE, vault._account(name, pending['generation'], 0))
+        assert vault.read(name) == (new if head_state == 'published' else old)
+    vault.write(name, new)
+    assert vault.read(name) == new
+    assert vault._head(name + '.pending') is None
+
+
 @pytest.mark.parametrize('operation', ['write', 'delete'])
 def test_windows_layout_serializes_different_credentials_across_threads(tmp_path, operation):
     from concurrent.futures import ThreadPoolExecutor
@@ -454,6 +559,37 @@ def test_windows_layout_serializes_different_credentials_across_threads(tmp_path
         second.result(timeout=10)
     assert left.read('google.gcal-oauth-token') == {'fixture': 'calendar'}
     assert right.read('msgraph.personal') == ({'fixture': 'updated'} if operation == 'write' else None)
+
+
+@pytest.mark.parametrize("fail_copy", [True, False])
+def test_full_windows_store_refuses_tombstone_and_preserves_credential(tmp_path, monkeypatch, fail_copy):
+    from catchup_core.recovery_registry import snapshot
+
+    backend = WindowsLayoutKeyring(tmp_path / 'keyring.db')
+    local = tmp_path / 'local'
+    vault = credentials.CredentialStore(backend=backend, local=local)
+    name = 'msgraph.personal'
+    record = {'fixture': 'synthetic'}
+    vault.write(name, record)
+    revision = vault.revision(name)
+    prior = snapshot('personal', root=local, require_review=False)['entries']
+
+    put = backend._put
+
+    def full(target, account, value):
+        if (target != credentials.SERVICE) != fail_copy:
+            return put(target, account, value)
+        error = OSError('synthetic backend detail')
+        error.winerror = 8
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, '_put', full)
+        with pytest.raises(credentials.CredentialStoreFull) as failure:
+            vault.delete(name)
+    assert str(failure.value) == credentials.CredentialStoreFull.message
+    assert vault.read_versioned(name) == (record, revision)
+    assert snapshot('personal', root=local, require_review=False)['entries'] == prior
 
 
 def test_windows_layout_serializes_different_credentials_across_processes(tmp_path):
@@ -522,15 +658,18 @@ def test_interrupted_windows_layout_publications_recover_on_next_write(tmp_path,
         vault.write(name, old)
     original = vault._set
 
+    class Interrupted(BaseException):
+        pass
+
     def interrupt(account, value):
         if account.startswith(f'{names[0]}.chunk.') or account == names[1]:
-            raise credentials.CredentialError('synthetic interrupted publication')
+            raise Interrupted('synthetic interrupted publication')
         original(account, value)
 
     with monkeypatch.context() as patch:
         patch.setattr(vault, '_set', interrupt)
         for name in names:
-            with pytest.raises(credentials.CredentialError, match='interrupted'):
+            with pytest.raises(Interrupted, match='interrupted'):
                 vault.write(name, new)
     for name in names:
         assert vault._head(name + '.pending') is not None

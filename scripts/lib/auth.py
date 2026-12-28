@@ -152,6 +152,8 @@ def load_msgraph_token(token_file: str = ".tokens/msgraph-token.json") -> dict:
     Returns dict with {access_token: str, ...}.
     Raises RuntimeError if the selected OS token record is missing or refresh fails.
     """
+    from lib.credentials import CredentialStoreFull
+
     scripts_dir = str(_artha_dir() / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
@@ -168,6 +170,8 @@ def load_msgraph_token(token_file: str = ".tokens/msgraph-token.json") -> dict:
         if not access_token:
             raise RuntimeError("[auth] MS Graph token data missing access_token field")
         return {"provider": "msgraph", "access_token": access_token}
+    except CredentialStoreFull:
+        raise
     except Exception as exc:
         if type(exc).__name__ == 'RegistryError' and type(exc).__module__.endswith('recovery_registry'):
             raise RuntimeError("[auth] Cannot obtain the selected MS Graph token.\nArtha's local credential registry check failed, so this update could not be confirmed; retry, and if it repeats, check whether this computer's name changed before signing in again") from None

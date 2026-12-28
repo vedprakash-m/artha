@@ -387,6 +387,7 @@ def ensure_valid_token(warn_seconds: int = 300, *, work: bool = False,
     """
     Return a valid token dict (proactively refresh if near expiry).
     Raises RuntimeError if no unexpired token can be confirmed after refresh.
+    CredentialStoreFull propagates from publication without another refresh attempt.
     Used by explicitly permitted Graph operations and preflight token checks.
     """
     if type(warn_seconds) is not int or not 0 <= warn_seconds <= 86400:

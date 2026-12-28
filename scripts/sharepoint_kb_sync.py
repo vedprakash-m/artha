@@ -109,6 +109,8 @@ def _load_sp_config() -> dict | None:
 
 def _load_token() -> str | None:
     """Read the separately authorized Work credential, never a personal or synced-file fallback."""
+    from lib.credentials import CredentialStoreFull
+
     try:
         from setup_msgraph_oauth import ensure_valid_token
         data = ensure_valid_token(work=True)
@@ -116,6 +118,8 @@ def _load_token() -> str | None:
             _log.error("Work credential missing; authenticate the authorized Work account")
             return None
         return str(data["access_token"])
+    except CredentialStoreFull:
+        raise
     except (OSError, ValueError, RuntimeError):
         _log.error("Work credential unavailable or invalid; no personal fallback")
         return None
@@ -215,7 +219,13 @@ def sync(
     if current is None or current != sp_cfg:
         stats["errors"].append("connector binding changed")
         return stats
-    token = _load_token()
+    from lib.credentials import CredentialStoreFull
+
+    try:
+        token = _load_token()
+    except CredentialStoreFull as exc:
+        stats["errors"].append(exc.message)
+        return stats
     if not token:
         stats["errors"].append("Authorized Work credential unavailable or invalid")
         return stats
