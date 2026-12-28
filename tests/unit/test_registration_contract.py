@@ -3,7 +3,6 @@ from pathlib import Path
 import pytest
 
 import pipeline
-from catchup_core.vault import AgeVault, VaultError
 from lib.capability_scope import connector_eligibility, connector_registration_error
 
 
@@ -49,69 +48,6 @@ def test_unregistered_platform_skip_cannot_publish_a_sentinel(monkeypatch, capsy
     assert pipeline._enabled_connectors(cfg, None) == []
     assert written == ["rss_feed"]
     assert "SKIP example_unregistered" in capsys.readouterr().err
-
-
-def test_installed_vault_refuses_unknown_age_without_accessing_key(tmp_path):
-    state = tmp_path / "state"
-    state.mkdir()
-    config = tmp_path / "config"
-    config.mkdir()
-    (config / "state_registry.yaml").write_text(
-        "state_files:\n  - path: state/finance.md.age\n", encoding="utf-8",
-    )
-    unknown = state / "example_unregistered.md.age"
-    unknown.write_bytes(b"example opaque bytes")
-    vault = AgeVault(state, identity=lambda: pytest.fail("key was opened"), recipient="")
-    assert vault.path_for("finance") == state / "finance.md.age"
-    for access in (lambda: vault.path_for("example_unregistered"),
-                   lambda: vault.read_artifact(unknown)):
-        with pytest.raises(VaultError, match="example_unregistered.md.age"):
-            access()
-    assert unknown.read_bytes() == b"example opaque bytes"
-
-
-def test_vault_checks_case_aliases_and_symlink_targets(tmp_path):
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config/state_registry.yaml").write_text("state_files: []\n")
-    state = tmp_path / "State"
-    state.mkdir()
-    unknown = state / "example_unregistered.md.age"
-    unknown.touch()
-    alias = tmp_path / "alias.age"
-    alias.symlink_to(unknown)
-    vault = AgeVault(state, identity=lambda: pytest.fail("key was opened"), recipient="")
-    for path in (unknown, alias):
-        with pytest.raises(VaultError, match=unknown.name):
-            vault.read_artifact(path)
-
-
-@pytest.mark.parametrize("registry", [False, None, "paths: []\n"])
-def test_installed_vault_refuses_missing_or_unusable_registry_by_name(tmp_path, registry):
-    config = tmp_path / "config"
-    if registry is False:
-        (tmp_path / "scripts").mkdir()
-        (tmp_path / "scripts/foundation.py").touch()
-    else:
-        config.mkdir()
-        (config / "Artha.md").touch()
-        if registry is not None:
-            (config / "state_registry.yaml").write_text(registry)
-    state = tmp_path / "state"
-    state.mkdir()
-    vault = AgeVault(state, identity=lambda: pytest.fail("key was opened"), recipient="")
-    with pytest.raises(VaultError, match=r"finance\.md\.age: .*config/state_registry\.yaml"):
-        vault.read("finance")
-
-
-def test_every_encrypted_domain_state_file_is_registered():
-    import yaml
-    from catchup_core.vault import registered_ciphertexts
-
-    root = Path(__file__).resolve().parents[2]
-    domains = yaml.safe_load((root / "config/domain_registry.yaml").read_text())["domains"]
-    declared = {root / row["state_file"] for row in domains.values()
-                if str(row.get("state_file", "")).endswith(".age")}
-    assert declared <= registered_ciphertexts(root)
 
 
 def test_health_names_unregistered_state_and_connector_without_opening_state(tmp_path):

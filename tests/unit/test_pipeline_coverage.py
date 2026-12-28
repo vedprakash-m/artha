@@ -1439,6 +1439,59 @@ def test_calendar_cli_refuses_since_earlier_than_confirmed_range(tmp_path, monke
     auth.assert_not_called()
 
 
+@pytest.mark.parametrize("requested_offset", [None, 0, -1])
+def test_calendar_admission_uses_one_clock_across_second_boundary(
+    tmp_path, monkeypatch, capsys, requested_offset,
+):
+    from datetime import datetime, timedelta, timezone
+
+    import checkpoint
+
+    first = datetime(2030, 1, 2, 0, 0, 0, 900000, tzinfo=timezone.utc)
+    lower = first.replace(microsecond=0) - timedelta(days=1)
+    upper = lower + timedelta(days=2)
+
+    class Clock(datetime):
+        readings = 0
+
+        @classmethod
+        def now(cls, tz=None):
+            cls.readings += 1
+            return (first + timedelta(milliseconds=200 if cls.readings > 1 else 0)).astimezone(tz)
+
+    monkeypatch.setattr(pipeline, "datetime", Clock)
+    cfg = _selected_calendar_cfg()
+    monkeypatch.setattr(pipeline, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(pipeline, "_load_connectors_for_route", lambda _args: cfg)
+    read = _native_console(monkeypatch)
+    requests = []
+
+    class Handler(_Handler):
+        def fetch_confirmed(self, **kwargs):
+            requests.append(kwargs["request"])
+            return super().fetch_confirmed(**kwargs)
+
+    monkeypatch.setattr(pipeline, "_load_handler", lambda _: Handler([_cal(1)]))
+    monkeypatch.setattr(pipeline, "load_auth_context", lambda _: {})
+    args = ["--source", "google_calendar", "--confirm-scope", "--calendar-id", "calendar-owner",
+            "--output", str(tmp_path / "local" / "pipeline_output.jsonl")]
+    if requested_offset is not None:
+        args += ["--since", (lower + timedelta(seconds=requested_offset)).isoformat()]
+    result = pipeline._main(args)
+    if requested_offset == -1:
+        assert result == 3 and "calendar_window_override" in capsys.readouterr().err
+        assert not requests
+        read.assert_not_called()
+        return
+    assert result == 0, capsys.readouterr().err
+    read.assert_called_once()
+    request, = requests
+    assert datetime.fromisoformat(request.window_start) == lower
+    assert datetime.fromisoformat(request.window_end) == upper
+    record = checkpoint.read_pipeline_progress(path=pipeline._progress_path())
+    assert datetime.fromisoformat(record["upper_utc"]) == first.replace(microsecond=0)
+
+
 def test_calendar_in_process_cli_recollects_pinned_confirmation(tmp_path, monkeypatch):
     cfg = _selected_calendar_cfg(window_start="2030-01-01T00:00:00Z",
                                  window_end="2030-01-02T00:00:00Z")
@@ -5793,7 +5846,7 @@ def test_pending_marker_failure_aborts_before_fetch_and_preserves_prior_as_of(
         ),
     )
     monkeypatch.setattr(
-        pipeline, "_generate_session_id", lambda: "synthetic-new",
+        pipeline, "_generate_session_id", lambda _now: "synthetic-new",
     )
     cfg = {"connectors": {"gmail": {
         "enabled": True,

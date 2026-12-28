@@ -4120,13 +4120,16 @@ class TestB4RoundThree:
                 today=date(2026, 3, 9),
                 scope="combined-state-files",
             ) == 1
-    @pytest.mark.skipif(os.name != "nt", reason="Windows path probe proof")
     def test_direct_work_override_refuses_before_any_path_probe(
         self, mock_backup_env, monkeypatch,
     ):
         import action_queue
 
         target = foundation._config["STATE_DIR"] / "work" / "actions.db"
+        work_paths = {
+            os.path.normcase(os.path.normpath(os.fspath(path)))
+            for path in (target.parent.absolute(), target.parent.resolve())
+        }
         monkeypatch.setattr(
             action_queue.ActionQueue,
             "_resolve_db_path",
@@ -4136,18 +4139,17 @@ class TestB4RoundThree:
         real_lstat = os.lstat
         real_stat = os.stat
 
-        def observe_lstat(path, *args, **kwargs):
-            if backup._source_under_work(Path(path), foundation._config["STATE_DIR"]):
-                touched.append(Path(path))
-            return real_lstat(path, *args, **kwargs)
+        def observer(original):
+            def observe(path, *args, **kwargs):
+                if not isinstance(path, int):
+                    text = os.path.normcase(os.path.normpath(os.fsdecode(path)))
+                    if any(text == work or text.startswith(work + os.sep) for work in work_paths):
+                        touched.append(text)
+                return original(path, *args, **kwargs)
+            return observe
 
-        def observe_stat(path, *args, **kwargs):
-            if backup._source_under_work(Path(path), foundation._config["STATE_DIR"]):
-                touched.append(Path(path))
-            return real_stat(path, *args, **kwargs)
-
-        monkeypatch.setattr(os, "lstat", observe_lstat)
-        monkeypatch.setattr(os, "stat", observe_stat)
+        monkeypatch.setattr(os, "lstat", observer(real_lstat))
+        monkeypatch.setattr(os, "stat", observer(real_stat))
         with pytest.raises(PermissionError, match="WORK PROTECTION"):
             backup.load_backup_registry(scope="personal-state-files")
         assert touched == []

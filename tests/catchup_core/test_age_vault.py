@@ -9,6 +9,135 @@ from pathlib import Path
 import pytest
 
 from catchup_core import vault as vt
+from tests._fixtures import write_test_state_registry
+
+
+def _unopened_vault(state):
+    return vt.AgeVault(state, identity=lambda: pytest.fail("key was opened"), recipient="")
+
+
+def test_installed_vault_refuses_unknown_age_without_accessing_key(tmp_path):
+    write_test_state_registry(tmp_path, "state/finance.md.age")
+    state = tmp_path / "state"
+    state.mkdir()
+    unknown = state / "example_unregistered.md.age"
+    unknown.write_bytes(b"example opaque bytes")
+    vault = _unopened_vault(state)
+    assert vault.path_for("finance") == state / "finance.md.age"
+    for access in (lambda: vault.path_for("example_unregistered"),
+                   lambda: vault.read_artifact(unknown)):
+        with pytest.raises(vt.VaultError, match=unknown.name):
+            access()
+    assert unknown.read_bytes() == b"example opaque bytes"
+
+
+@pytest.mark.parametrize("registry", [False, None, "paths: []\n", "state_files: ["])
+def test_installed_vault_refuses_missing_or_unusable_registry_by_name(tmp_path, registry):
+    config = tmp_path / "config"
+    if registry is False:
+        (tmp_path / "scripts").mkdir()
+        (tmp_path / "scripts/foundation.py").touch()
+    else:
+        config.mkdir()
+        (config / "Artha.md").touch()
+        assert vt.has_state_registry_context(tmp_path)
+        if registry is not None:
+            (config / "state_registry.yaml").write_text(registry)
+    with pytest.raises(vt.VaultError, match=r"finance\.md\.age: .*config/state_registry\.yaml"):
+        _unopened_vault(tmp_path / "state").read("finance")
+
+
+def test_every_encrypted_domain_state_file_is_registered():
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    domains = yaml.safe_load((root / "config/domain_registry.yaml").read_text())["domains"]
+    declared = {root / row["state_file"] for row in domains.values()
+                if str(row.get("state_file", "")).endswith(".age")}
+    assert declared <= vt.registered_ciphertexts(root)
+
+
+def test_registry_scans_personal_and_work_separately_and_checks_version_suffixes(tmp_path):
+    write_test_state_registry(tmp_path, "state/finance.md.age", "state/work/notes.md.age",
+                              "state/../outside.age", "state/plain.md", "config/outside.age")
+    state = tmp_path / "state"
+    work = state / "work"
+    work.mkdir(parents=True)
+    known = state / "finance.md.age"
+    work_known = work / "notes.md.age"
+    unknown = state / "example_unregistered.AGE"
+    work_unknown = work / "example_unregistered.age"
+    for path in (known, work_known, unknown, work_unknown, state / "plain.md"):
+        path.touch()
+    assert vt.has_state_registry_context(tmp_path)
+    assert vt.registered_ciphertexts(tmp_path) == {known, work_known}
+    assert vt.unregistered_ciphertexts(tmp_path) == [unknown]
+    assert vt.unregistered_ciphertexts(tmp_path, work=True) == [work_unknown]
+    for version in (1, 2, 3):
+        vt.require_registered_ciphertext(tmp_path, known.with_suffix(f".age.v{version}"))
+    for path in (known.with_suffix(".age.v4"), tmp_path.parent / known.name):
+        with pytest.raises(vt.VaultError, match="unregistered encrypted State File"):
+            vt.require_registered_ciphertext(tmp_path, path)
+
+
+def test_registered_ciphertext_accepts_linked_root_but_refuses_nested_links(tmp_path):
+    root = tmp_path / "checkout"
+    write_test_state_registry(root, "state/finance.md.age", "state/linked.md.age")
+    state = root / "state"
+    state.mkdir()
+    target = state / "finance.md.age"
+    target.touch()
+    alias = tmp_path / "linked-checkout"
+    nested = state / "linked.md.age"
+    outside = tmp_path / "outside.age"
+    try:
+        alias.symlink_to(root, target_is_directory=True)
+        nested.symlink_to(target)
+        outside.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    assert _unopened_vault(alias / "state").path_for("finance") == alias / "state" / target.name
+    vt.require_registered_ciphertext(alias, target.resolve())
+    for link in (nested, outside):
+        with pytest.raises(vt.VaultError, match="linked encrypted State File"):
+            _unopened_vault(state).read_artifact(link)
+
+
+def test_vault_checks_wrong_case_and_symlink_targets(tmp_path):
+    write_test_state_registry(tmp_path, "state/finance.md.age")
+    state = tmp_path / "State"
+    state.mkdir()
+    unknown = state / "example_unregistered.md.age"
+    unknown.touch()
+    alias = tmp_path / "alias.age"
+    try:
+        alias.symlink_to(unknown)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    vault = _unopened_vault(state)
+    for path in (unknown, alias):
+        with pytest.raises(vt.VaultError, match=unknown.name):
+            vault.read_artifact(path)
+    with pytest.raises(vt.VaultError, match="unregistered encrypted State File"):
+        vault.path_for("finance")
+
+
+def test_vault_refuses_unresolvable_ciphertext_before_accessing_key(tmp_path, monkeypatch):
+    write_test_state_registry(tmp_path, "state/finance.md.age")
+    state = tmp_path / "state"
+    requested = state / "finance.md.age"
+    resolve = Path.resolve
+
+    def blocked(path, *args, **kwargs):
+        if path == requested:
+            raise PermissionError(path)
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", blocked)
+    for access in (lambda: vt.require_registered_ciphertext(tmp_path, requested),
+                   lambda: _unopened_vault(state).read_artifact(requested)):
+        with pytest.raises(vt.VaultError, match=r"finance\.md\.age: encrypted path could not be resolved"):
+            access()
 
 def _find_bin(name: str) -> str | None:
     found = shutil.which(name)

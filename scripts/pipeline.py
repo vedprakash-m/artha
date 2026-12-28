@@ -820,14 +820,14 @@ def _planned_fetch_window(conn, entry, since, upper_utc):
     return {"lower_utc": lower, "upper_utc": upper, "coverage_gap": gap}
 
 
-def _calendar_lower_bound(connector, requested: str | None) -> str:
+def _calendar_lower_bound(connector, requested: str | None, now: datetime) -> str:
     from lib.connector_coverage import _calendar_policy, _calendar_time
 
     policy = _calendar_policy(connector)
     if "window_start" in policy:
         lower = _calendar_time(policy["window_start"], "window start")
     else:
-        lower = (datetime.now(timezone.utc) - timedelta(days=policy["window_days"])).replace(microsecond=0)
+        lower = (now - timedelta(days=policy["window_days"])).replace(microsecond=0)
     if requested is not None and _calendar_time(requested, "window start") < lower:
         raise ValueError("calendar_window_override")
     return lower.isoformat()
@@ -2836,7 +2836,7 @@ def run_pipeline(
                              if conn.get("name") == "google_calendar"), None)
             if calendar is not None:
                 try:
-                    since = _calendar_lower_bound(calendar, since)
+                    since = _calendar_lower_bound(calendar, since, datetime.now(timezone.utc))
                 except ValueError as exc:
                     print(f"[pipeline] HOLD google_calendar — {exc}", file=sys.stderr)
                     return 3
@@ -2892,7 +2892,7 @@ def run_pipeline(
             and record.get("plan_revision") == (source.get("plan_revision") or digest)
         )
 
-    _session_id = coverage_run_id or _generate_session_id()
+    _session_id = coverage_run_id
     current_attempt = 1
     _progress_claim = None
     selected_connectors = None
@@ -3001,25 +3001,24 @@ def run_pipeline(
         except OSError as exc:
             print(f"[pipeline] ERROR: coverage run identity unavailable: {exc}", file=sys.stderr)
             return 3
-    requested_since = since
-    if since is None:
-        selected = _selected_connectors(cfg, source_filter, exclude_sources)
-        calendar = next((item for item in selected if item.get("name") == "google_calendar"), {})
-        fetch = calendar.get("fetch", {})
-        since = fetch.get("window_start") if source_filter == ["google_calendar"] and isinstance(fetch, dict) else None
+    if _progress_claim is None:
+        try:
+            now = _parse_aware_datetime(fetch_end, "fetch end") if fetch_end else datetime.now(timezone.utc)
+        except ValueError as exc:
+            print(f"[pipeline] ERROR: Pipeline admission refused: {exc}", file=sys.stderr)
+            return 3
+        _session_id = coverage_run_id or _generate_session_id(now)
+        if source_filter == ["google_calendar"]:
+            calendar = next((item for item in _selected_connectors(cfg, source_filter, exclude_sources)
+                             if item.get("name") == "google_calendar"), None)
+            if calendar is not None:
+                try:
+                    since = _calendar_lower_bound(calendar, since, now)
+                except ValueError as exc:
+                    print(f"[pipeline] HOLD google_calendar — {exc}", file=sys.stderr)
+                    return 3
         if since is None:
-            days = fetch.get("window_days", 14) if source_filter == ["google_calendar"] and isinstance(fetch, dict) else None
-            since = ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-                     if type(days) is int and 1 <= days <= 366 else _default_since())
-    if source_filter == ["google_calendar"] and not calendar_followup:
-        calendar = next((item for item in _selected_connectors(cfg, source_filter, exclude_sources)
-                         if item.get("name") == "google_calendar"), None)
-        if calendar is not None:
-            try:
-                since = _calendar_lower_bound(calendar, requested_since)
-            except ValueError as exc:
-                print(f"[pipeline] HOLD google_calendar — {exc}", file=sys.stderr)
-                return 3
+            since = _default_since(now)
     if output_path is not None:
         require_active_installation(output_path)
     if not pipeline_authorization_allowed(cfg):
@@ -3054,7 +3053,6 @@ def run_pipeline(
         try:
             coverage_store = CoverageStore()
             if _progress_claim is None:
-                now = _parse_aware_datetime(fetch_end, "fetch end") if fetch_end else datetime.now(timezone.utc)
                 upper_utc = now.isoformat(timespec="seconds").replace("+00:00", "Z")
                 entries = coverage_store.load().get("connectors", {})
                 frozen_windows = {}
@@ -3072,7 +3070,7 @@ def run_pipeline(
                         try:
                             policy = _calendar_policy(conn)
                             if "window_start" not in policy:
-                                lower = datetime.now(timezone.utc) - timedelta(days=policy["window_days"])
+                                lower = now.replace(microsecond=0) - timedelta(days=policy["window_days"])
                                 if _parse_aware_datetime(since, "requested lower bound") < lower:
                                     conn_since = lower.isoformat()
                         except ValueError:
@@ -4594,9 +4592,9 @@ def _write_bridge_health_section(artha_dir: Path) -> None:
 # Blueprint 1 helpers — session_id, FSM telemetry, staleness check, checkpoint
 # ---------------------------------------------------------------------------
 
-def _generate_session_id() -> str:
+def _generate_session_id(now: datetime) -> str:
     """Generate a session ID per spec §2.1.2 format: YYYYMMDD_hex8."""
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = now.strftime("%Y%m%d")
     hex_part = uuid.uuid4().hex[:8]
     return f"{date_part}_{hex_part}"
 
@@ -5734,9 +5732,9 @@ def list_connectors(cfg: dict[str, Any]) -> None:
 # CLI
 # ---------------------------------------------------------------------------
 
-def _default_since() -> str:
+def _default_since(now: datetime | None = None) -> str:
     """Return the default fourteen-day fetch lower bound."""
-    dt = datetime.now(timezone.utc) - timedelta(days=14)
+    dt = (now if now is not None else datetime.now(timezone.utc)) - timedelta(days=14)
     return dt.isoformat()
 
 
