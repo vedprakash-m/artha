@@ -58,6 +58,10 @@ from pathlib import Path
 
 import keyring
 
+from catchup_core.vault import (
+    _require_installed_ciphertext, checkout_relative_path, has_state_registry_context, require_registered_ciphertext,
+)
+
 # ---------------------------------------------------------------------------
 # DEBT-001: Re-entrancy guard for cleanup handlers
 # Prevents double-encrypt if both atexit and signal handler fire (e.g. SIGTERM
@@ -101,7 +105,7 @@ except ImportError:
         return True
 
 
-def _iter_sensitive_files():
+def _iter_sensitive_files(*, include_missing=False):
     """Yield (domain, extension, plain_path, age_path) for each sensitive file.
 
     Handles both the new tuple format and legacy plain-string format from
@@ -109,9 +113,32 @@ def _iter_sensitive_files():
     vault loops MUST use this instead of building paths directly.
     """
     state_dir = _config["STATE_DIR"]
+    root = Path(_config["ARTHA_DIR"])
+    from catchup_core.vault import registered_ciphertexts
+
+    relative_state = checkout_relative_path(root, state_dir)
+    registered = (
+        {path.relative_to(root).as_posix() for path in registered_ciphertexts(root)}
+        if has_state_registry_context(root) and relative_state is not None
+        and relative_state.parts[:1] == ("state",)
+        else None
+    )
+
     for domain, ext in _normalize_sensitive_files(_config["SENSITIVE_FILES"]):
         plain_file = state_dir / f"{domain}{ext}"
         age_file   = state_dir / f"{domain}{ext}.age"
+        if registered is not None:
+            relative = relative_state / f"{domain}{ext}.age"
+            if relative.as_posix() not in registered:
+                if not include_missing or plain_file.exists() or age_file.exists():
+                    continue
+            elif age_file.resolve().as_posix() != (root.resolve() / relative).as_posix():
+                from catchup_core.vault import VaultError
+
+                if not include_missing:
+                    raise VaultError(f"{relative.as_posix()}: linked encrypted State File.")
+                print(f"  [REFUSED] {relative.as_posix()}: linked encrypted State File")
+                continue
         yield domain, ext, plain_file, age_file
 
 
@@ -744,6 +771,13 @@ def do_decrypt() -> None:
             "bulk vault decrypt is refused inside a cloud-synced workspace; "
             "use `vault.py read` and `vault.py write` for in-memory access"
         )
+    if has_state_registry_context(ARTHA_DIR):
+        from catchup_core.vault import unregistered_ciphertexts
+
+        unknown = unregistered_ciphertexts(ARTHA_DIR)
+        if unknown:
+            names = ", ".join(path.relative_to(ARTHA_DIR).as_posix() for path in unknown)
+            print(f"Skipped unregistered encrypted State Files: {names}", file=sys.stderr)
     _ensure_encryption_ready()  # transparent first-run setup (Part VII)
     if not check_age_installed():
         die("'age' encryption tool not found. Install it:\n"
@@ -1438,7 +1472,14 @@ def do_status() -> None:
 
     print()
     print("State files:")
-    for domain, ext, plain_file, age_file in _iter_sensitive_files():
+    from catchup_core.vault import VaultError, unregistered_ciphertexts
+
+    try:
+        for path in unregistered_ciphertexts(ARTHA_DIR):
+            print(f"  [REFUSED] {path.relative_to(ARTHA_DIR)}: unregistered encrypted State File")
+    except VaultError as exc:
+        print(f"  [REFUSED] {exc}")
+    for domain, ext, plain_file, age_file in _iter_sensitive_files(include_missing=True):
         filename = f"{domain}{ext}"
         age_filename = f"{domain}{ext}.age"
         if plain_file.exists():
@@ -1736,9 +1777,14 @@ def do_read(domain: str, *, state_dir: Path | None = None, json_output: bool = F
         die("MyChronicles requires private owner review.")
     try:
         from catchup_core.vault import AgeVault
-        key = get_private_key()
+
+        target_dir = Path(state_dir or STATE_DIR)
+        ciphertext = (target_dir / f"{domain}.md.age").absolute()
+        relative = checkout_relative_path(ARTHA_DIR, ciphertext)
+        if relative is not None and relative.parts[:1] == ("state",):
+            require_registered_ciphertext(ARTHA_DIR, ciphertext)
         pub = get_public_key()
-        vault = AgeVault(state_dir or STATE_DIR, identity=lambda: key, recipient=pub)
+        vault = AgeVault(state_dir or STATE_DIR, identity=get_private_key, recipient=pub)
         if json_output:
             content, revision = vault.read_versioned(domain)
             import json as _json
@@ -1758,10 +1804,11 @@ def do_read_file(path: str) -> None:
             file=sys.stderr,
         )
         sys.exit(20)
-    from catchup_core.vault import AgeVault
+    from catchup_core.vault import AgeVault, VaultError
     from lib.local_paths import local_dir
 
-    selected = Path(path).expanduser().resolve()
+    requested = Path(path).expanduser().absolute()
+    selected = requested.resolve()
     from catchup_core.private_archive_name import private_artifact
 
     if private_artifact(selected.name):
@@ -1776,10 +1823,18 @@ def do_read_file(path: str) -> None:
     if not selected.name.endswith(".age") or not selected.is_file():
         print("read-file requires an existing .age artifact", file=sys.stderr)
         sys.exit(20)
-    key, pub = get_private_key(), get_public_key()
-    reader = AgeVault(selected.parent, identity=lambda: key, recipient=pub)
     try:
+        relative = checkout_relative_path(ARTHA_DIR, requested)
+        if ((relative is not None and relative.parts[:1] == ("state",))
+                or selected.is_relative_to((ARTHA_DIR / "state").resolve())):
+            _require_installed_ciphertext(requested)
+            require_registered_ciphertext(ARTHA_DIR, selected)
+        key, pub = get_private_key(), get_public_key()
+        reader = AgeVault(selected.parent, identity=lambda: key, recipient=pub)
         sys.stdout.write(reader.read_artifact(selected))
+    except VaultError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(20)
     except Exception as exc:
         print(f"encrypted artifact read failed: {type(exc).__name__}", file=sys.stderr)
         sys.exit(1)
@@ -1793,6 +1848,10 @@ def do_write(domain: str, *, expected_revision: str | None = None) -> None:
     if private_artifact(domain):
         die("MyChronicles requires its guarded writer.")
     try:
+        ciphertext = (Path(STATE_DIR) / f"{domain}.md.age").absolute()
+        relative = checkout_relative_path(ARTHA_DIR, ciphertext)
+        if relative is not None and relative.parts[:1] == ("state",):
+            require_registered_ciphertext(ARTHA_DIR, ciphertext)
         pub = get_public_key()
         key = get_private_key()          # needed to validate the replacement against the previous version
         vault = AgeVault(STATE_DIR, identity=lambda: key, recipient=pub)

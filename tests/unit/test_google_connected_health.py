@@ -576,6 +576,9 @@ def test_unrelated_conn_plus_google_argument_refuses_before_import_or_auth(monke
 
 def test_unrelated_google_provider_preserves_non_google_worker_behavior(monkeypatch):
     import pipeline
+    from tests._fixtures import register_test_connectors
+
+    register_test_connectors(monkeypatch, drive="connectors.google_drive")
 
     conn = {
         "name": "drive",

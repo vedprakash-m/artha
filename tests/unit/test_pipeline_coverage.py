@@ -34,6 +34,9 @@ from tests.catchup_core.calendar_publication import publish_snapshot
 @pytest.fixture(autouse=True)
 def _isolated_connector_policy(tmp_path, monkeypatch):
     from lib import local_paths
+    from tests._fixtures import register_test_connectors
+
+    register_test_connectors(monkeypatch, rss="connectors.rss_feed", mac_calendar="connectors.google_calendar")
 
     monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path / "local"))
     installation = tmp_path / "installation"

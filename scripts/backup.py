@@ -114,11 +114,17 @@ def _normalized_path_text(value: Any) -> str:
 
 
 def _source_under_work(source: Path, state_dir: Path) -> bool:
-    source_text = _normalized_path_text(os.path.abspath(os.fspath(source)))
-    work_text = _normalized_path_text(os.path.join(
-        os.path.abspath(os.fspath(state_dir)), "work",
-    ))
+    source_text = _normalized_path_text(_checkout_capture_path(source))
+    work_text = _normalized_path_text(_checkout_capture_path(state_dir) / "work")
     return source_text == work_text or source_text.startswith(work_text + "/")
+
+
+def _checkout_capture_path(path: Path) -> Path:
+    from catchup_core.vault import checkout_relative_path
+
+    root = Path(_config["ARTHA_DIR"])
+    relative = checkout_relative_path(root, path)
+    return root.resolve() / relative if relative is not None else path.absolute()
 
 
 def _configured_capture_roots() -> list[Path]:
@@ -134,7 +140,7 @@ def _configured_capture_roots() -> list[Path]:
         roots.append(action_db.parent)
     except (AttributeError, ImportError):
         pass
-    return [Path(os.path.abspath(os.fspath(root))) for root in roots]
+    return [_checkout_capture_path(root) for root in roots]
 
 
 def _path_is_link(path: Path) -> bool:
@@ -156,8 +162,9 @@ def _validate_source_path(
         candidate, Path(_config["STATE_DIR"]),
     ):
         raise ValueError("WORK PROTECTION: source path is under state/work")
+    candidate = _checkout_capture_path(candidate)
     configured_root = None
-    for root in [*_configured_capture_roots(), *additional_roots]:
+    for root in [*_configured_capture_roots(), *map(_checkout_capture_path, additional_roots)]:
         try:
             common = Path(os.path.commonpath([
                 os.path.abspath(os.fspath(candidate)),
@@ -170,7 +177,7 @@ def _validate_source_path(
             break
     if configured_root is None:
         raise ValueError(f"backup source is outside configured roots: {candidate}")
-    anchor = Path(_config["ARTHA_DIR"])
+    anchor = Path(_config["ARTHA_DIR"]).resolve()
     try:
         candidate.relative_to(anchor.absolute())
     except ValueError:
@@ -226,6 +233,20 @@ def load_backup_registry(*, scope: str = "combined-state-files") -> list:
     state_dir  = _config["STATE_DIR"]
     config_dir = _config["CONFIG_DIR"]
     artha_dir  = _config["ARTHA_DIR"]
+    from catchup_core.vault import (
+        VaultError, has_state_registry_context, registered_ciphertexts, unregistered_ciphertexts,
+    )
+
+    registered = None
+    unknown = []
+    if has_state_registry_context(artha_dir):
+        try:
+            registered = registered_ciphertexts(artha_dir)
+            unknown = unregistered_ciphertexts(artha_dir)
+            if scope == "combined-state-files":
+                unknown += unregistered_ciphertexts(artha_dir, work=True)
+        except VaultError as exc:
+            raise ValueError(str(exc)) from exc
 
     backup_cfg = None
     try:
@@ -267,10 +288,13 @@ def load_backup_registry(*, scope: str = "combined-state-files") -> list:
     if not entries:
         # Fallback: SENSITIVE_FILES list — all state_encrypted
         for domain, ext in _normalize_sensitive_files(_config["SENSITIVE_FILES"]):
+            source = state_dir / f"{domain}{ext}.age"
+            if registered is not None and artha_dir / "state" / source.name not in registered:
+                continue
             entries.append({
                 "name":         domain,
                 "source_type":  "state_encrypted",
-                "source_path":  state_dir / f"{domain}{ext}.age",
+                "source_path":  source,
                 "restore_path": f"state/{domain}{ext}.age",
             })
 
@@ -363,8 +387,28 @@ def load_backup_registry(*, scope: str = "combined-state-files") -> list:
         pass
 
     unique = {}
+    unavailable = _unregistered_backup_paths(artha_dir, entries)
     for entry in entries:
-        unique[str(entry["restore_path"])] = entry
+        if entry["restore_path"] not in unavailable:
+            unique[str(entry["restore_path"])] = entry
+    for path in sorted([*(registered or ()), *unknown]):
+        relative = path.relative_to(artha_dir).as_posix()
+        if scope == "personal-state-files" and _work_relative_path(relative):
+            continue
+        try:
+            if path in unknown:
+                _check_opaque_source_resident(path)
+            if not path.is_symlink() and path.is_file():
+                unique.setdefault(relative, {
+                    "name": path.stem,
+                    "source_type": "state_encrypted",
+                    "source_path": path,
+                    "restore_path": relative,
+                })
+        except OSError:
+            if path not in unknown:
+                raise
+            _warn_opaque_copy_failed(relative)
     entries = sorted(unique.values(), key=lambda entry: entry["restore_path"])
     if scope == "personal-state-files":
         entries = [
@@ -375,6 +419,39 @@ def load_backup_registry(*, scope: str = "combined-state-files") -> list:
         raise ValueError(f"unknown backup scope: {scope}")
 
     return entries
+
+
+def _unregistered_backup_paths(root: Path, entries: list) -> set[str]:
+    from catchup_core.vault import VaultError, has_state_registry_context, registered_ciphertexts
+
+    candidates = {path for entry in entries if isinstance(path := entry.get("restore_path"), str)
+                  and path.split("/", 1)[0].casefold() == "state"
+                  and Path(path).suffix.casefold() == ".age"}
+    if not candidates or not has_state_registry_context(root):
+        return set()
+    try:
+        registered = {path.relative_to(root).as_posix() for path in registered_ciphertexts(root)}
+    except VaultError as exc:
+        raise ValueError(str(exc)) from exc
+    return candidates - registered
+
+
+def _check_opaque_source_resident(path: Path) -> None:
+    info = path.lstat()
+    offline = 0x400 | 0x1000 | 0x40000 | 0x400000  # Windows reparse, offline and cloud recall flags.
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & offline
+            or getattr(info, "st_flags", 0) & getattr(stat, "SF_DATALESS", 0x40000000)):
+        raise OSError(f"Opaque source is not resident: {path.name}")
+
+
+def _warn_opaque_copy_failed(name: str) -> None:
+    print(f"{name}: unregistered encrypted State File could not be copied.", file=sys.stderr)
+
+
+def _require_registered_backup_entries(root: Path, entries: list) -> None:
+    if unknown := _unregistered_backup_paths(root, entries):
+        raise ValueError(f"Unregistered encrypted State Files: {', '.join(sorted(unknown))}.")
 
 
 # ---------------------------------------------------------------------------
@@ -938,7 +1015,7 @@ def _archive_records(
                     raise ValueError("inventory restore path mismatch")
         if (
             (source_type in ("state_encrypted", "state_plain") and not restore_path.startswith("state/"))
-            or (source_type == "state_encrypted" and not restore_path.endswith(".age"))
+            or (source_type == "state_encrypted" and Path(restore_path).suffix.casefold() != ".age")
             or (source_type == "config" and not restore_path.startswith("config/"))
             or (source_type == "local_db"
                 and (not restore_path.startswith(".artha-local/")
@@ -1049,12 +1126,15 @@ def _verify_payloads(
     records: list[dict[str, Any]],
     identity: str,
 ) -> list[dict[str, Any]]:
+    opaque = _unregistered_backup_paths(_config["ARTHA_DIR"], records)
     verified = []
     for record in records:
         payload = record["data"]
         ciphertext = zf.read(payload["entry"])
         if len(ciphertext) != payload["size"] or hashlib.sha256(ciphertext).hexdigest() != payload["sha256"]:
             raise ValueError(f"CHECKSUM or SIZE FAIL: {payload['entry']}")
+        if record["restore_path"] in opaque:
+            continue
         try:
             plaintext = _age_decrypt_bytes(identity, ciphertext)
         except RuntimeError as exc:
@@ -1229,6 +1309,7 @@ def _retire_old_archives(
 
 
 def _registry_inventory(registry: list, scope: str) -> dict[str, dict[str, Any]]:
+    opaque = _unregistered_backup_paths(_config["ARTHA_DIR"], registry)
     inventory = {}
     for entry in registry:
         restore_path = str(entry["restore_path"])
@@ -1244,11 +1325,19 @@ def _registry_inventory(registry: list, scope: str) -> dict[str, dict[str, Any]]
             raise ValueError(
                 "WORK PROTECTION: Personal source path is under state/work",
             )
-        source = _validate_source_path(
-            candidate,
-            strict_work=scope != "combined-state-files",
-        )
-        real_source = source.resolve()
+        try:
+            if restore_path in opaque:
+                _check_opaque_source_resident(candidate)
+            source = _validate_source_path(
+                candidate,
+                strict_work=scope != "combined-state-files",
+            )
+            real_source = source.resolve()
+        except OSError:
+            if restore_path not in opaque:
+                raise
+            _warn_opaque_copy_failed(restore_path)
+            continue
         if (
             scope == "personal-state-files"
             and _source_under_work(real_source, Path(_config["STATE_DIR"]))
@@ -1256,10 +1345,16 @@ def _registry_inventory(registry: list, scope: str) -> dict[str, dict[str, Any]]
             raise ValueError(
                 "WORK PROTECTION: resolved source path is under state/work",
             )
-        source = real_source
+        lexical_source, source = source, real_source
         source_type = str(entry["source_type"])
-        if not source.is_file():
-            raise FileNotFoundError(source)
+        try:
+            if not source.is_file():
+                raise FileNotFoundError(source)
+        except OSError:
+            if restore_path not in opaque:
+                raise
+            _warn_opaque_copy_failed(restore_path)
+            continue
         if restore_path.startswith("state/"):
             allowed_root = Path(_config["STATE_DIR"]).resolve()
             expected = Path("state") / source.relative_to(allowed_root)
@@ -1280,15 +1375,22 @@ def _registry_inventory(registry: list, scope: str) -> dict[str, dict[str, Any]]
                 f"backup source identity mismatch: {source} -> {restore_path}",
             )
         if os.name == "nt":
-            if str(candidate.absolute()) != str(source):
+            if str(lexical_source) != str(source):
                 raise ValueError(f"backup source case mismatch: {source}")
         if source_type == "local_db":
             revision = hashlib.sha256(_sqlite_online_snapshot(source)).hexdigest()
         else:
-            revision = _file_sha256(source)
+            try:
+                revision = _file_sha256(source)
+            except OSError:
+                if restore_path not in opaque:
+                    raise
+                _warn_opaque_copy_failed(restore_path)
+                continue
+        streams = {} if restore_path in opaque else _read_named_streams(source)
         required_streams = [
             {"name": name, "sha256": hashlib.sha256(content).hexdigest()}
-            for name, content in sorted(_read_named_streams(source).items())
+            for name, content in sorted(streams.items())
         ]
         inventory[restore_path] = {
             "name": str(entry["name"]),
@@ -1656,6 +1758,12 @@ def backup_snapshot(
         raise ValueError("unknown backup tier")
     if scope not in ("combined-state-files", "personal-state-files"):
         raise ValueError("unknown backup scope")
+    opaque = _unregistered_backup_paths(_config["ARTHA_DIR"], registry)
+    if opaque:
+        print(f"Opaque backup only: {', '.join(sorted(opaque))}", file=sys.stderr)
+        if any(entry["restore_path"] in opaque and entry["source_type"] != "state_encrypted"
+               for entry in registry):
+            raise ValueError("Unregistered encrypted State must be copied as raw bytes.")
     backup_dir = _scope_directory(scope)
     date_str = today.isoformat()
     tier_dir = backup_dir / tier
@@ -1789,10 +1897,13 @@ def backup_snapshot(
                 source_type = entry["source_type"]
                 source_path = Path(entry["source_path"])
                 restore_path = entry["restore_path"]
-                if not source_path.exists():
+                if restore_path not in planned_inventory:
+                    continue
+                if restore_path not in opaque and not source_path.exists():
                     log(f"BACKUP_ABORT | name: {name} | reason: missing_source")
                     return 0
-                if source_type == "state_encrypted" and not is_valid_age_file(source_path):
+                if (source_type == "state_encrypted" and restore_path not in opaque
+                        and not is_valid_age_file(source_path)):
                     log(f"BACKUP_ABORT | name: {name} | reason: invalid_age_file")
                     return 0
 
@@ -1809,13 +1920,30 @@ def backup_snapshot(
                     entry_name = f"payload/{payload_number:08d}.age"
                     staged = staging_path / entry_name
                     _ensure_private_directory(staged.parent)
-                    shutil.copyfile(source_path, staged)
+                    try:
+                        if restore_path in opaque:
+                            _check_opaque_source_resident(source_path)
+                        shutil.copyfile(source_path, staged)
+                    except OSError:
+                        if restore_path not in opaque:
+                            raise
+                        staged.unlink(missing_ok=True)
+                        del planned_inventory[restore_path]
+                        _warn_opaque_copy_failed(restore_path)
+                        continue
                     staged_payloads.append(staged)
                     data_descriptor = {
                         "entry": entry_name,
                         "sha256": _file_sha256(staged),
                         "size": staged.stat().st_size,
                     }
+                    if (restore_path in opaque
+                            and data_descriptor["sha256"] != planned_inventory[restore_path]["revision"]):
+                        staged_payloads.pop()
+                        staged.unlink()
+                        del planned_inventory[restore_path]
+                        _warn_opaque_copy_failed(restore_path)
+                        continue
                 else:
                     payload_number += 1
                     entry_name = f"payload/{payload_number:08d}.age"
@@ -1830,7 +1958,7 @@ def backup_snapshot(
                     encryptions[future] = (name, staged, data_descriptor)
 
                 try:
-                    named_streams = _read_named_streams(source_path)
+                    named_streams = {} if restore_path in opaque else _read_named_streams(source_path)
                     user_streams = {
                         name: content for name, content in named_streams.items()
                         if not _is_os_managed_stream(name)
@@ -1880,8 +2008,10 @@ def backup_snapshot(
             ):
                 log("BACKUP_ABORT | reason: captured_streams_differ_from_pinned_inventory")
                 return 0
-            if (_inventory_without_os_managed_streams(_registry_inventory(registry, scope))
-                    != _inventory_without_os_managed_streams(planned_inventory)):
+            registered_entries = [entry for entry in registry if entry["restore_path"] not in opaque]
+            registered_inventory = {path: item for path, item in planned_inventory.items() if path not in opaque}
+            if (_inventory_without_os_managed_streams(_registry_inventory(registered_entries, scope))
+                    != _inventory_without_os_managed_streams(registered_inventory)):
                 log("BACKUP_ABORT | reason: source_revision_changed_during_capture")
                 return 0
 
@@ -2032,6 +2162,7 @@ def backup_snapshot(
     # bkp-rst.md R11: wrap in try/except SystemExit to prevent aborting the caller
     manifest = _load_manifest(scope)
     last_validate = manifest.get("last_validate")
+    validation_options = {"_reported_opaque": opaque} if opaque else {}
     if last_validate and backed_up > 0:
         try:
             last_dt    = datetime.fromisoformat(last_validate.replace("Z", "+00:00"))
@@ -2039,7 +2170,7 @@ def backup_snapshot(
             if days_since > 7:
                 log(f"AUTO_VALIDATE | reason: overdue | days_since: {days_since}")
                 try:
-                    do_validate_backup(registry=registry, scope=scope)
+                    do_validate_backup(registry=registry, scope=scope, **validation_options)
                 except SystemExit:
                     log("AUTO_VALIDATE_FAILED | non_fatal | snapshot_was_created_successfully")
         except ValueError:
@@ -2048,7 +2179,7 @@ def backup_snapshot(
         # Never validated — trigger first validation
         log("AUTO_VALIDATE | reason: never_validated")
         try:
-            do_validate_backup(registry=registry, scope=scope)
+            do_validate_backup(registry=registry, scope=scope, **validation_options)
         except SystemExit:
             log("AUTO_VALIDATE_FAILED | non_fatal | snapshot_was_created_successfully")
 
@@ -2160,17 +2291,21 @@ def _restore_from_zip(
             internal = json.loads(zf.read("manifest.json").decode("utf-8"),
                                   object_pairs_hook=_unique_json_pairs)
             version, records = _archive_records(zf, internal, expected_catalog)
-            for record in records:
+            opaque = _unregistered_backup_paths(artha_dir, records)
+            if opaque:
+                print(f"Skipped unregistered encrypted State Files (raw bytes remain in archive): "
+                      f"{', '.join(sorted(opaque))}", file=sys.stderr)
+            selected = [record for record in records if record["restore_path"] not in opaque]
+            for record in selected:
                 _restore_destination(artha_dir, record["restore_path"])
             if any(
                 name not in OS_MANAGED_NAMED_STREAMS
-                for record in records for name in record["streams"]
+                for record in selected for name in record["streams"]
             ) and not _supports_named_streams():
                 raise ValueError("native named-stream support is unavailable; refusing stream-bearing restore")
         except (KeyError, OSError, UnicodeError, json.JSONDecodeError, ValueError, zipfile.BadZipFile) as exc:
             die(f"Backup archive validation failed: {exc}")
 
-        selected = records
         if data_only:
             selected = [record for record in selected if record["source_type"] != "config"]
         if domain:
@@ -2381,6 +2516,8 @@ def do_validate_backup(
     date_str: "str | None" = None,
     registry: list | None = None,
     scope: str = "combined-state-files",
+    *,
+    _reported_opaque: frozenset[str] | set[str] = frozenset(),
 ) -> None:
     """Validate selected encrypted payloads entirely in memory."""
     backup_dir = _scope_directory(scope)
@@ -2431,9 +2568,14 @@ def do_validate_backup(
             version, records = _archive_records(
                 zf, internal, manifest["snapshots"][zip_key],
             )
+            opaque = _unregistered_backup_paths(_config["ARTHA_DIR"], records)
+            if unreported := opaque - _reported_opaque:
+                print(f"Opaque backup bytes only: {', '.join(sorted(unreported))}", file=sys.stderr)
             if registry is not None:
-                expected = {entry["restore_path"] for entry in registry}
-                actual = {record["restore_path"] for record in records}
+                expected = {entry["restore_path"] for entry in registry} - _unregistered_backup_paths(
+                    _config["ARTHA_DIR"], registry,
+                )
+                actual = {record["restore_path"] for record in records} - opaque
                 if expected != actual:
                     missing = sorted(expected - actual)
                     extra = sorted(actual - expected)
@@ -2615,6 +2757,21 @@ def do_file_snapshot(file_path: Path) -> int:
     Returns 0 on success, 1 on failure.
     Silently succeeds when the file does not yet exist (first write).
     """
+    from catchup_core.vault import VaultError, _require_installed_ciphertext, checkout_relative_path
+
+    root = Path(_config["ARTHA_DIR"]).resolve()
+    source = file_path.resolve()
+    try:
+        relative = checkout_relative_path(Path(_config["ARTHA_DIR"]), file_path)
+        if ((relative is not None and relative.parts[:1] == ("state",))
+                or source.is_relative_to(root / "state")):
+            if any(path.suffix.casefold() == ".age" for path in (file_path, source)):
+                _require_installed_ciphertext(file_path)
+        if source.is_relative_to(root / "state"):
+            _require_registered_backup_entries(root, [{"restore_path": source.relative_to(root).as_posix()}])
+    except (ValueError, VaultError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
     if not file_path.exists():
         # First write to a new file — nothing to snapshot, not an error
         return 0
@@ -2724,11 +2881,14 @@ def main(argv: "list[str] | None" = None) -> None:
     )
 
     if args.command == "snapshot":
-        registry = (
-            load_backup_registry()
-            if scope == "combined-state-files"
-            else load_backup_registry(scope=scope)
-        )
+        try:
+            registry = (
+                load_backup_registry()
+                if scope == "combined-state-files"
+                else load_backup_registry(scope=scope)
+            )
+        except ValueError as exc:
+            die(f"Backup refused: {exc}")
         today, warning = _backup_date(datetime.now(timezone.utc))
         if warning:
             print(f"GFS backup: {warning}", file=sys.stderr)
@@ -2741,10 +2901,14 @@ def main(argv: "list[str] | None" = None) -> None:
     elif args.command == "status":
         do_backup_status(scope=scope)
     elif args.command == "validate":
+        try:
+            registry = load_backup_registry(scope=scope)
+        except ValueError as exc:
+            die(f"Backup validation refused: {exc}")
         do_validate_backup(
             domain=args.domain,
             date_str=args.date,
-            registry=load_backup_registry(scope=scope),
+            registry=registry,
             scope=scope,
         )
     elif args.command == "restore":

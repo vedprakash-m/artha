@@ -487,3 +487,48 @@ def test_rss_held_cap_repeats_the_same_window_and_ids(tmp_path, monkeypatch):
         positions = positions_after([{"status": "completed", "fetched_through": {"rss_feed": old}}],
                                     {"rss_feed": run}, end)
         assert positions["rss_feed"] == old
+
+
+def test_rss_lost_items_survive_retry_until_acknowledged(tmp_path, monkeypatch):
+    items = [_rss_item(str(n), "Wed, 23 Dec 2026 06:46:52 GMT") for n in range(105)]
+    _setup(tmp_path, monkeypatch, {"large": _rss(*items)})
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(tmp_path))
+    store = coverage.CoverageStore()
+    for _ in range(2):
+        collector = coverage.CoverageCollector()
+        with collector.track("rss_feed"):
+            assert len(list(rss_feed.fetch(since="2026-12-20T00:00:00Z", max_results=100,
+                                          feeds=[_feed("large")]))) == 100
+    pending = store.rss_loss_notices()
+    assert list(pending.values()) == ["RSS large: at least 5 items lost from collection at the item limit"]
+    assert store.rss_loss_notices() == pending
+    store.acknowledge_rss_loss(pending)
+    assert not store.rss_loss_notices()
+
+
+@pytest.mark.parametrize("returns_skipped_items", [True, False])
+def test_rss_recovery_distinguishes_recovered_from_rolled_off_items(tmp_path, monkeypatch, returns_skipped_items):
+    items = [_rss_item(str(n), "Wed, 23 Dec 2026 06:46:52 GMT") for n in range(105)]
+    feeds = {"news": _rss(*items)}
+    _setup(tmp_path, monkeypatch, feeds)
+    store = coverage.CoverageStore()
+    kwargs = {"since": "2026-12-20T00:00:00Z", "max_results": 100, "feeds": [_feed("news")]}
+    list(rss_feed.fetch(**kwargs))
+    assert "at least 5 items lost" in coverage.line_from_store(store)
+    feeds.pop("news")  # Synthetic fetch error during the held window.
+    assert list(rss_feed.fetch(**kwargs)) == []
+    assert store.rss_loss_notices()
+    feeds["news"] = _rss(*(items[100:] if returns_skipped_items else items[:100]))
+    list(rss_feed.fetch(**kwargs))
+    assert bool(store.rss_loss_notices()) is not returns_skipped_items
+
+
+def test_rss_does_not_report_previously_emitted_items_as_lost(tmp_path, monkeypatch):
+    date = "Wed, 23 Dec 2026 06:46:52 GMT"
+    feeds = {"news": _rss(_rss_item("old", date))}
+    _setup(tmp_path, monkeypatch, feeds)
+    config = {"since": "2026-12-20T00:00:00Z", "max_results": 1, "feeds": [_feed("news")]}
+    list(rss_feed.fetch(**config))
+    feeds["news"] = _rss(_rss_item("new", date), _rss_item("old", date))
+    assert [item["id"] for item in rss_feed.fetch(**config)] == ["new"]
+    assert not coverage.CoverageStore().rss_loss_notices()

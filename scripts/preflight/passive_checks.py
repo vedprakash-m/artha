@@ -99,6 +99,73 @@ def check_private_settings(root: Path) -> list[CheckResult]:
     return checks
 
 
+def check_registration(root: Path, *, work: bool = False) -> list[CheckResult]:
+    """Observe registration without loading handlers, keys or State File bodies."""
+    results = []
+    registry = root / "config/state_registry.yaml"
+    if _resident(registry)[0]:
+        from catchup_core.vault import VaultError, unregistered_ciphertexts
+
+        try:
+            unknown = unregistered_ciphertexts(root, work=work)
+        except (ImportError, VaultError):
+            results.append(CheckResult("Encrypted State registration", "P1", False,
+                                       "Could not check config/state_registry.yaml."))
+        else:
+            for path in unknown:
+                results.append(CheckResult(
+                    "Encrypted State registration", "P1", False,
+                    f"{path.relative_to(root)}: unregistered encrypted State File.",
+                    fix_hint="Review the file and config/state_registry.yaml; do not delete or move it to clear the warning.",
+                ))
+    elif (root / "config/Artha.md").is_file() or registry.exists():
+        results.append(CheckResult("Encrypted State registration", "P1", False,
+                                   "Could not check config/state_registry.yaml."))
+    path = root / "config/connectors.yaml"
+    if _resident(path)[0]:
+        from lib.action_policy import load_action_policy_yaml
+        from lib.capability_scope import _NON_PIPELINE_HANDLERS, connector_registration_error, normalize_handler_path
+
+        try:
+            cfg = load_action_policy_yaml(path.read_text(encoding="utf-8"))
+            raw = cfg["connectors"]
+            rows = list(raw.items()) if isinstance(raw, dict) else [(row["name"], row) for row in raw]
+        except ValueError as exc:
+            message = str(exc)
+            if "contains duplicate key" not in message:
+                message = "Could not check config/connectors.yaml."
+            results.append(CheckResult("Connector registration", "P1", False, message))
+        except Exception:
+            results.append(CheckResult("Connector registration", "P1", False,
+                                       "Could not check config/connectors.yaml."))
+        else:
+            names = [name.casefold() for name, _ in rows if isinstance(name, str)]
+            for name, row in rows:
+                if isinstance(row, dict) and not row.get("enabled", True):
+                    continue
+                handlers = [section.get("handler") for key in ("fetch", "health_check")
+                            if isinstance(section := row.get(key), dict) and "handler" in section
+                            ] if isinstance(row, dict) else []
+                handlers = [handler for handler in handlers
+                            if normalize_handler_path(handler) not in _NON_PIPELINE_HANDLERS]
+                if not handlers and isinstance(row, dict):
+                    continue
+                error = connector_registration_error(name)
+                if not error and names.count(name.casefold()) > 1:
+                    error = f"Duplicate Connector {name!r}."
+                if not isinstance(row, dict) or row.get("name", name) != name:
+                    error = f"Connector {name!r} has an invalid or conflicting registration."
+                if not error:
+                    for handler in handlers:
+                        error = connector_registration_error(name, handler)
+                        if error:
+                            break
+                if error:
+                    results.append(CheckResult("Connector registration", "P1", False, error,
+                                               fix_hint="Review config/connectors.yaml."))
+    return results
+
+
 def run_passive_checks(artha_dir: str | Path) -> list[CheckResult]:
     root = Path(artha_dir)
     checks: list[CheckResult] = []
@@ -115,6 +182,7 @@ def run_passive_checks(artha_dir: str | Path) -> list[CheckResult]:
             status="unknown",
         ))
     checks.extend(check_private_settings(root))
+    checks.extend(check_registration(root))
 
     state = root / "state"
     state_resident, state_reason = _resident(state, directory=True)

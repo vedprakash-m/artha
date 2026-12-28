@@ -45,6 +45,12 @@ state_files:
     sensitivity: "elevated"
     description: "FR-32.7 per-person relationship cards. Sparse overlay on work-people.md. PII: alias/title/work context only."
 
+  - path: "state/work/work-career.md.age"
+    owner_agent: "artha-work-os"
+    write_frequency: "on career evidence updates"
+    backup_tier: "gfs-standard"
+    sensitivity: "high"
+
   - path: "state/work/work-people.md"
     owner_agent: "artha-work-os"
     write_frequency: "on Work refresh"

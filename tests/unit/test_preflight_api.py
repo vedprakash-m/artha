@@ -56,6 +56,9 @@ def test_s5_scoped_preflight_rejects_handler_mismatch_before_probe(monkeypatch, 
 
 def test_s5_oauth_registry_is_reloaded_before_token_access(tmp_path, monkeypatch):
     from preflight import oauth_checks
+    from tests._fixtures import register_test_connectors
+
+    register_test_connectors(monkeypatch, synthetic="connectors.synthetic")
 
     config = tmp_path / "config"
     config.mkdir()
@@ -799,6 +802,9 @@ class TestCheckScriptHealth:
         import yaml
         from lib import bounded_process
         from preflight import passive_checks
+        from tests._fixtures import register_test_connectors
+
+        register_test_connectors(monkeypatch, synthetic="connectors.synthetic")
 
         conn = {
             "name": "synthetic",
@@ -2317,6 +2323,11 @@ def test_scoped_preflight_validates_all_sources_before_worker(
 ):
     import pipeline
     from lib.capability_scope import CapabilityDecision
+    from tests._fixtures import register_test_connectors
+
+    register_test_connectors(monkeypatch, **dict.fromkeys(
+        ("valid", "disabled", "refreshing", "denied"), "connectors.synthetic",
+    ))
 
     base = {
         "enabled": True,

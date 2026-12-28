@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from collections.abc import Iterable
+import re
 from typing import Any, Mapping
 
 PERSONAL_SURFACE = "personal"
@@ -78,6 +79,29 @@ _REVIEWED_CONNECTOR_HANDLERS = {
     "m365_query": frozenset(),
     "kb": frozenset(),
 }
+# These bindings were not admitted to the Python Pipeline. Registration does not
+# grant new provider access or replace the separate scope and ownership checks.
+_NON_PIPELINE_HANDLERS = {"mcp", "connectors.apple_health", "connectors.msgraph_sharepoint"}
+
+
+def connector_registration_error(name: object, handler: object = None) -> str | None:
+    """Check exact Connector and handler registration without importing a provider."""
+    identity = normalize_handler_path(handler)
+    raw = handler.replace("\\", "/") if isinstance(handler, str) else ""
+    if handler is not None and raw != "mcp" and not (
+        re.fullmatch(r"(?:scripts\.)?connectors\.[a-z][a-z0-9_]*", raw)
+        or re.fullmatch(r"(?:scripts/)?connectors/[a-z][a-z0-9_]*\.py", raw)
+    ):
+        return f"Connector {name!r} has an invalid handler path: {handler!r}."
+    if not isinstance(name, str) or name not in _REVIEWED_CONNECTOR_HANDLERS:
+        if handler is not None:
+            return f"Connector {name!r} is not registered for handler {handler!r}."
+        return f"Connector {name!r} is not registered."
+    if handler is not None and identity not in _REVIEWED_CONNECTOR_HANDLERS[name]:
+        return f"Connector {name!r} has an unregistered handler."
+    return None
+
+
 _WORK_CONNECTOR_HANDLERS = frozenset({
     "connectors.ado_workitems",
     "connectors.outlookctl_bridge",
@@ -354,17 +378,10 @@ def resolve_capability(
         )
     reviewed_handlers = _REVIEWED_CONNECTOR_HANDLERS.get(name)
     if (
-        kind == "connector"
-        and selected_operation in {"fetch", "health"}
-        and reviewed_handlers is not None
-        and selected_handler not in reviewed_handlers
+        kind == "connector" and selected_operation in {"fetch", "health"}
+        and reviewed_handlers is not None and selected_handler not in reviewed_handlers
     ):
-        return CapabilityDecision(
-            "held",
-            "unauthorized",
-            declared_surface,
-            selected_operation,
-        )
+        return CapabilityDecision("held", "unauthorized", declared_surface, selected_operation)
     if (
         kind == "connector"
         and declared_surface == PERSONAL_SURFACE
@@ -459,6 +476,16 @@ def connector_eligibility(
         handler=handler_identity,
         operation=operation,
     )
+    if decision.status != "available":
+        return handler_identity, decision
+    registration_error = connector_registration_error(name, handler or None)
+    selected_binding = entry.get("health_check" if operation == "health" else "fetch")
+    if operation == "health" and isinstance(selected_binding, Mapping) and "handler" not in selected_binding:
+        selected_binding = entry.get("fetch")
+    if not registration_error and isinstance(selected_binding, Mapping) and "handler" in selected_binding:
+        registration_error = connector_registration_error(name, selected_binding["handler"])
+    if registration_error:
+        return handler_identity, CapabilityDecision("held", registration_error, decision.surface, operation)
     return handler_identity, decision
 
 

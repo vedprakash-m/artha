@@ -237,6 +237,35 @@ def test_vault_encrypt_flow(mock_vault_env, capsys):
         captured = capsys.readouterr()
         assert "Encrypt complete" in captured.out
 
+def test_bulk_vault_keeps_unregistered_ciphertext_opaque(mock_vault_env, capsys, monkeypatch):
+    root = mock_vault_env
+    (root / "config/state_registry.yaml").write_text("state_files:\n  - path: state/immigration.md.age\n")
+    known = root / "state/immigration.md.age"
+    known.write_text(_fake_age_content("immigration"))
+    stray = root / "state/example_unregistered.md.age"
+    stray.write_bytes(b"opaque fixture")
+    stray.with_suffix("").write_text("Do not encrypt or remove this plaintext.")
+    monkeypatch.setitem(foundation._config, "SENSITIVE_FILES", ["immigration", "example_unregistered"])
+    monkeypatch.setattr(vault, "check_age_installed", lambda: True)
+    monkeypatch.setattr(vault, "get_public_key", lambda: "synthetic")
+    monkeypatch.setattr(vault, "get_private_key", lambda: "synthetic")
+
+    def decrypt(key, infile, outfile):
+        assert infile == known
+        outfile.write_text("---\nschema_version: 1.0\n---\n# Decrypted Data\n" + "Fixture text. " * 40)
+        return True
+
+    monkeypatch.setattr(vault, "age_decrypt", decrypt)
+    monkeypatch.setattr(vault, "age_encrypt", _fake_encrypt)
+    vault.do_decrypt()
+    assert capsys.readouterr().err.count(stray.name) == 1
+    assert known.with_suffix("").is_file()
+    vault.do_encrypt()
+    assert capsys.readouterr().err.count(stray.name) == 1
+    assert not known.with_suffix("").exists()
+    assert stray.read_bytes() == b"opaque fixture" and stray.with_suffix("").is_file()
+
+
 def test_stale_lock_handling(mock_vault_env, capsys):
     """Verify that stale locks are detected and auto-cleared if requested."""
     lock_file = mock_vault_env / ".artha-decrypted"

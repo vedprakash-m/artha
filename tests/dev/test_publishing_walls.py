@@ -611,7 +611,7 @@ def test_rehearsal_pull_checkout_reset_preserve_all_state_digests(tmp_path):
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
     git(source, "remote", "add", "origin", str(bare))
     git(source, "push", "-q", "origin", "main")
-    git(tmp_path, "clone", "-q", str(bare), str(clone))
+    git(tmp_path, "clone", "-q", "--no-hardlinks", str(bare), str(clone))
     (clone / "state/local.md").write_text("synthetic live\n")
     def digests():
         return {p.relative_to(clone).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()

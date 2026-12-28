@@ -25,6 +25,9 @@ from pipeline import fetch_single, run_pipeline
 
 @pytest.fixture(autouse=True)
 def _use_in_memory_policy(monkeypatch):
+    from tests._fixtures import register_test_connectors
+
+    register_test_connectors(monkeypatch, msgraph_calendar="connectors.msgraph_calendar", known="connectors.google_email")
     monkeypatch.setattr(pipeline, "_ALLOW_IN_MEMORY_POLICY", True)
 
 

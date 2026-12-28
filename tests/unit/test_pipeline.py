@@ -394,8 +394,14 @@ def _isolated_pipeline_progress(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def sample_cfg(tmp_path):
+def sample_cfg(tmp_path, monkeypatch):
     """Minimal connectors config dict."""
+    from lib import capability_scope
+
+    monkeypatch.setitem(capability_scope._REVIEWED_CONNECTOR_HANDLERS, "test_email",
+                        frozenset({"connectors.google_email", "connectors.synthetic"}))
+    monkeypatch.setitem(capability_scope._REVIEWED_CONNECTOR_HANDLERS, "disabled_cal",
+                        frozenset({"connectors.google_calendar"}))
     cfg = {
         "connectors": {
             "test_email": {
@@ -1142,6 +1148,14 @@ class TestEnabledConnectors:
 class TestPlatformGating:
     """Test that run_on field gates connectors by platform."""
 
+    @pytest.fixture(autouse=True)
+    def registered_platform_fixtures(self, monkeypatch):
+        from lib import capability_scope
+
+        for name in ("mac_only", "win_only", "universal", "legacy", "multi", "imessage", "workiq"):
+            monkeypatch.setitem(capability_scope._REVIEWED_CONNECTOR_HANDLERS, name,
+                                frozenset({"connectors.google_email"}))
+
     def _cfg(self, *connectors):
         return {"connectors": {c["name"]: c for c in connectors}}
 
@@ -1602,6 +1616,15 @@ class TestRunHealthChecks:
     @pytest.fixture(autouse=True)
     def bounded_health_worker(self, monkeypatch, sample_cfg, tmp_path):
         import pipeline
+        from lib import capability_scope
+
+        monkeypatch.setitem(capability_scope._REVIEWED_CONNECTOR_HANDLERS, "synthetic",
+                            frozenset({"connectors.synthetic", "connectors.rss_feed"}))
+        for name in ("one", "two", "three"):
+            monkeypatch.setitem(capability_scope._REVIEWED_CONNECTOR_HANDLERS, name,
+                                frozenset({f"connectors.{name}"}))
+        monkeypatch.setitem(capability_scope._REVIEWED_CONNECTOR_HANDLERS, "calendar",
+                            frozenset({"connectors.google_email", "connectors.workiq_bridge"}))
         test_email = sample_cfg["connectors"]["test_email"]
         test_email["surface"] = "personal"
         test_email["fetch"]["handler"] = "connectors.synthetic"
@@ -1778,18 +1801,18 @@ class TestRunHealthChecks:
         monkeypatch.setattr(pipeline, "run_bounded", run_bounded)
 
         connector = {
-            "name": "synthetic",
+            "name": "apple_health",
             "surface": "personal",
-            "fetch": {"handler": "connectors.not_allowed"},
+            "fetch": {"handler": "connectors.apple_health"},
             "health_check": {
-                "handler": "connectors.not_allowed",
+                "handler": "connectors.apple_health",
                 "non_refreshing_auth": True,
             },
         }
         _isolated_registry(monkeypatch, tmp_path, connector)
         ok, error = run_stage(
             connector,
-            "connectors.not_allowed",
+            "connectors.apple_health",
             time.monotonic() + 10,
             allow_refresh=False,
         )
@@ -1871,7 +1894,7 @@ class TestRunHealthChecks:
     ):
         import pipeline
 
-        cfg = {"connectors": {"synthetic": {
+        cfg = {"connectors": {"rss_feed": {
             "enabled": True, "ownership": "personal", "operation": "fetch",
             "fetch": {"handler": "connectors.rss_feed"},
             "health_check": {"handler": "connectors.rss_feed", "non_refreshing_auth": True},
@@ -1879,10 +1902,10 @@ class TestRunHealthChecks:
         auth = MagicMock(side_effect=AssertionError("credential access reached"))
         loader = MagicMock()
         _bounded_health_effects(
-            monkeypatch, tmp_path, {"name": "synthetic", **cfg["connectors"]["synthetic"]},
+            monkeypatch, tmp_path, {"name": "rss_feed", **cfg["connectors"]["rss_feed"]},
             loader=loader, auth=auth, after_import={"connectors": {}},
         )
-        assert pipeline.run_health_checks(cfg, ["synthetic"]) == 3
+        assert pipeline.run_health_checks(cfg, ["rss_feed"]) == 3
         loader.assert_called_once_with("connectors.rss_feed")
         auth.assert_not_called()
 
@@ -1907,6 +1930,7 @@ class TestRunHealthChecks:
         import pipeline
 
         conn = _synthetic_health_connector(account="owner@example.invalid", scopes=["read"])
+        conn["name"] = "rss_feed"
         conn["fetch"]["handler"] = conn["health_check"]["handler"] = "connectors.rss_feed"
         conn["auth"] = {"method": "oauth2", "token_file": "selected-token.json"}
         changed = json.loads(json.dumps(conn))
@@ -1915,7 +1939,7 @@ class TestRunHealthChecks:
         for part in parts[:-1]:
             target = target[part]
         target[parts[-1]] = value
-        cfg = {"connectors": {"synthetic": {
+        cfg = {"connectors": {"rss_feed": {
             key: val for key, val in conn.items() if key != "name"
         }}}
         replacement = {"connectors": {
@@ -1928,7 +1952,7 @@ class TestRunHealthChecks:
             before_import=None if imported else replacement,
             after_import=replacement if imported else None,
         )
-        assert pipeline.run_health_checks(cfg, ["synthetic"]) == 3
+        assert pipeline.run_health_checks(cfg, ["rss_feed"]) == 3
         assert loader.call_count == int(imported)
         auth.assert_not_called()
 
@@ -2119,17 +2143,17 @@ class TestRunHealthChecks:
     ):
         import pipeline
 
-        cfg = {"connectors": {"synthetic": {
+        cfg = {"connectors": {"rss_feed": {
             "enabled": True, "ownership": "personal", "operation": "fetch",
             "fetch": {"handler": "connectors.rss_feed"},
             "health_check": {"handler": "connectors.rss_feed", "non_refreshing_auth": True},
         }}}
         auth = MagicMock(side_effect=AssertionError("credential access reached"))
         _bounded_health_effects(
-            monkeypatch, tmp_path, {"name": "synthetic", **cfg["connectors"]["synthetic"]},
+            monkeypatch, tmp_path, {"name": "rss_feed", **cfg["connectors"]["rss_feed"]},
             auth=auth, before_import=failure,
         )
-        assert pipeline.run_health_checks(cfg, ["synthetic"]) == 3
+        assert pipeline.run_health_checks(cfg, ["rss_feed"]) == 3
         auth.assert_not_called()
 
     @pytest.mark.parametrize("phase", ["load", "auth", "probe"])

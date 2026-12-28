@@ -376,6 +376,12 @@ def _run_preflight(
         probe_deadline = _script_health_deadline()
         from preflight.passive_checks import run_passive_checks
         checks = run_passive_checks(ARTHA_DIR)
+        if requested_surface == "work":
+            from preflight.passive_checks import check_registration
+
+            checks = [check for check in checks if check.name != "Encrypted State registration"]
+            checks.extend(check for check in check_registration(pathlib.Path(ARTHA_DIR), work=True)
+                          if check.name == "Encrypted State registration")
         if handoff_check:
             from preflight.runtime_checks import check_light_handoff
             checks.append(check_light_handoff(read_only=True))

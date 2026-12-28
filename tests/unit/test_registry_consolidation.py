@@ -4,6 +4,14 @@ from __future__ import annotations
 import io
 import sys
 from pathlib import Path
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _registered_module_aliases(monkeypatch):
+    from tests._fixtures import register_test_connectors
+
+    register_test_connectors(monkeypatch, google_email="connectors.google_email", msgraph_email="connectors.msgraph_email")
 
 
 _ARTHA_ROOT  = Path(__file__).resolve().parents[2]

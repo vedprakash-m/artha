@@ -135,9 +135,9 @@ def _row(at="2026-10-11T00:00:00Z", positions=None, results=None, **extra):
 
 
 def _line(history, last=None):
-    from lib.connector_coverage import line_from_store
+    from lib.connector_coverage import CoverageStore, line_from_store
 
-    class Store:
+    class Store(CoverageStore):
         def load(self):
             return {"connectors": {}, "generated_at": "2026-10-12T00:00:00Z"}
 
@@ -230,9 +230,9 @@ def test_capped_shows_the_retained_cursor_and_the_attempted_start():
 
 
 def test_history_is_chosen_before_the_local_ledger_is_read():
-    from lib.connector_coverage import line_from_store
+    from lib.connector_coverage import CoverageStore, line_from_store
 
-    class Broken:
+    class Broken(CoverageStore):
         def load(self):
             raise ValueError("ledger")
         current_run_id = load

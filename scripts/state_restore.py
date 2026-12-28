@@ -37,6 +37,14 @@ def _target(value: str) -> Path:
         raise ValueError("target must be a State File under state/")
     if not (resolved.name.endswith(".md") or resolved.name.endswith(".md.age")):
         raise ValueError("only Markdown State Files are supported")
+    if path.suffix == ".age" or resolved.suffix == ".age":
+        from catchup_core.vault import VaultError, _require_installed_ciphertext, require_registered_ciphertext
+
+        try:
+            _require_installed_ciphertext(path)
+            require_registered_ciphertext(ROOT, resolved)
+        except VaultError as exc:
+            raise ValueError(str(exc)) from exc
     return resolved
 
 

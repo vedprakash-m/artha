@@ -34,6 +34,7 @@ from typing import Any, TypedDict, cast
 from catchup_core.session_lock import SessionBusy, publication_fence, publication_fences
 from lib import state_writer
 from lib.state_frontmatter import FrontmatterError, split_frontmatter
+from lib.state_targets import registered_state_paths
 from lib.sync_conflicts import ConflictScanUnknown, find_conflicts
 from lib.write_refusals import RefusalStateUnknown, record_refusal
 
@@ -82,6 +83,90 @@ class VaultCapacity(VaultError):
 
 class VaultUncertain(VaultError):
     """Replacement happened, but the final outcome is not safe to call committed."""
+
+
+def has_state_registry_context(root: Path) -> bool:
+    config = root / "config"
+    return (config / "Artha.md").is_file() or (config / "state_registry.yaml").exists()
+
+
+def registered_ciphertexts(root: Path) -> frozenset[Path]:
+    try:
+        return frozenset(
+            root / relative for path in registered_state_paths(root, strict=True)
+            if (relative := checkout_relative_path(root, path)) is not None
+            and relative.parts[:1] == ("state",) and ".." not in relative.parts
+            and relative.suffix == ".age"
+        )
+    except (ImportError, OSError, ValueError) as exc:
+        raise VaultError("Encrypted State registration is unavailable in config/state_registry.yaml.") from exc
+
+
+def checkout_relative_path(root: Path, path: Path) -> Path | None:
+    """Keep the member's spelling under either spelling of the checkout root."""
+    path = path.absolute()
+    anchor = root.absolute()
+    if path.is_relative_to(anchor):
+        return path.relative_to(anchor)
+    anchor = root.resolve()
+    return path.relative_to(anchor) if path.is_relative_to(anchor) else None
+
+
+def require_registered_ciphertext(root: Path, path: Path) -> None:
+    relative = checkout_relative_path(root, path)
+    version = re.fullmatch(r"(.+\.age)\.v[1-3]", path.name)
+    registered = relative.with_name(version[1]) if relative is not None and version else relative
+    name = relative.as_posix() if relative is not None else path.name
+    try:
+        members = {member.relative_to(root).as_posix() for member in registered_ciphertexts(root)}
+    except VaultError as exc:
+        raise VaultError(f"{name}: {exc}") from exc
+    if relative is None or registered is None or registered.as_posix() not in members:
+        raise VaultError(f"{name}: unregistered encrypted State File.")
+    try:
+        matches = path.resolve().as_posix() == (root.resolve() / relative).as_posix()
+    except (OSError, RuntimeError) as exc:
+        raise VaultError(f"{name}: encrypted path could not be resolved.") from exc
+    if not matches:
+        raise VaultError(f"{name}: linked encrypted State File.")
+
+
+def unregistered_ciphertexts(root: Path, *, work: bool = False) -> list[Path]:
+    state = root / "state"
+    scan = state / "work" if work else state
+    registered = {path.relative_to(root).as_posix() for path in registered_ciphertexts(root)}
+    found = []
+    for directory, folders, files in os.walk(scan):
+        if not work and Path(directory) == state:
+            folders[:] = [name for name in folders if name.casefold() != "work"]
+        for filename in files:
+            path = Path(directory) / filename
+            if path.suffix.casefold() == ".age" and path.relative_to(root).as_posix() not in registered:
+                found.append(path)
+    return sorted(found)
+
+
+def _require_installed_ciphertext(path: Path) -> None:
+    # Generic vault artifacts outside an installation's State tree have their
+    # own custody rules, such as Work cache and conflict quarantine.
+    original = path.absolute()
+    try:
+        resolved = original.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise VaultError(f"{path.name}: encrypted path could not be resolved.") from exc
+    for resolved_only, candidate in enumerate((original, resolved)):
+        found = False
+        for directory in candidate.parents:
+            root = directory.parent
+            if directory.name.casefold() == "state" and (
+                (root / "config").is_dir() or (root / "scripts/foundation.py").is_file()
+            ):
+                require_registered_ciphertext(root, candidate)
+                if resolved_only:
+                    raise VaultError(f"{candidate.name}: linked encrypted State File.")
+                found = True
+        if found:
+            return
 
 
 # ── structural validation (replaces the size-shrink heuristic) ─────────────
@@ -217,7 +302,9 @@ class AgeVault:
     def path_for(self, name: str) -> Path:
         if not name or any(char in name for char in ("/", "\\", ":")) or name.startswith("."):
             raise VaultError(f"invalid vault name {name!r}")
-        return self._dir / f"{name}.md.age"
+        path = self._dir / f"{name}.md.age"
+        _require_installed_ciphertext(path)
+        return path
 
     def exists(self, name: str) -> bool:
         return self.path_for(name).is_file()
@@ -294,6 +381,7 @@ class AgeVault:
 
     def read_artifact(self, path: Path) -> str:
         """Decrypt an age artifact into memory; callers enforce its schema and input bounds."""
+        _require_installed_ciphertext(path)
         age = self._require()
         try:
             identity = self._identity()

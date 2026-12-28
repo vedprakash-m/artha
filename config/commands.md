@@ -311,7 +311,7 @@ Scoped views:
 - `/health quality` → quality metrics (was `/eval`)
 - `/health cost` → cost section (was `/cost`)
 - `/health privacy` → full privacy disclosure (was `/privacy`)
-- `/health changes` → state changes (was `/diff`)
+- `/health changes [Nd]` → Personal State File changes between backup snapshots (was `/diff`)
 - `/health reconnect <service>` → guided OAuth re-auth for a named service
 
 ### `/eval` (legacy alias → `/health quality`)
@@ -617,26 +617,12 @@ is absent it answers exactly `Work is not included yet`. With Work present, read
 ```
 
 ### `/diff [period]` (legacy alias → `/health changes`)
-Still works. Show meaningful state changes over a period. Uses git history of the `state/` directory.
-- `/diff` → changes since last catch-up (default)
-- `/diff 7d` → changes in last 7 days
-- `/diff 30d` → changes in last 30 days
-- `/diff DEC-NNN` → changes since a specific decision was logged
-
-**Implementation:**
-```bash
-git log --since="[period]" --name-only --format="" -- state/*.md \
-  | sort -u \
-  | while read f; do git diff HEAD~N -- "$f"; done
-```
-Summarize each changed file as:
-```
-state/immigration.md  [+N/-N lines]
-  + Added: [brief description of additions]
-  - Removed: [brief description of removals]
-```
-Filter out `last_updated:` timestamp changes as noise. Show only semantic content changes.
-If Git history is unavailable, report that the change history is unavailable and do not modify the repository.
+Run `python scripts/state_guard.py changes [Nd]` with the configured Artha interpreter.
+The default compares the two newest State File backup snapshots. For `7d` or `30d`,
+compare the newest snapshot with the last one at or before that period's start,
+counting back from the newest snapshot. Report changed, new and missing Personal
+State File names only. Do not inspect contents, use Git, include Work names, or
+create a backup if no comparison is available.
 
 ### `/privacy` (legacy alias → `/health privacy`)
 Still works. Show the current privacy surface. Display:

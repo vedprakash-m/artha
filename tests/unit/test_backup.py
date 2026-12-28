@@ -167,6 +167,160 @@ def _make_test_registry(state_dir: Path, config_dir: Path = None) -> list:
     return entries
 
 
+@pytest.mark.parametrize("scope", ["combined-state-files", "personal-state-files"])
+@pytest.mark.parametrize("failure", ["stat", "offline", "read", "copy", "registered"])
+def test_gfs_skips_only_unreadable_opaque_files(mock_backup_env, monkeypatch, capsys, scope, failure):
+    root = mock_backup_env
+    (root / "config/state_registry.yaml").write_text("state_files:\n  - path: state/finance.md.age\n")
+    known = root / "state/finance.md.age"
+    known.write_bytes(_fake_age_bytes())
+    stray = root / "state/example_unregistered.md.age"
+    stray.write_bytes(b"opaque fixture")
+    monkeypatch.setitem(backup._config, "SENSITIVE_FILES", ["finance"])
+    target = known if failure == "registered" else stray
+
+    def fail_on(original):
+        def blocked(path, *args, **kwargs):
+            if Path(path) == target:
+                raise PermissionError(path)
+            return original(path, *args, **kwargs)
+        return blocked
+
+    if failure == "stat":
+        monkeypatch.setattr(Path, "is_file", fail_on(Path.is_file))
+    elif failure == "offline":
+        from types import SimpleNamespace
+
+        original = Path.lstat
+
+        def offline(path, *args, **kwargs):
+            info = original(path, *args, **kwargs)
+            return SimpleNamespace(st_mode=info.st_mode, st_flags=0x40000000) if path == target else info
+
+        monkeypatch.setattr(Path, "lstat", offline)
+    elif failure == "copy":
+        monkeypatch.setattr(backup.shutil, "copyfile", fail_on(backup.shutil.copyfile))
+    else:
+        monkeypatch.setattr(backup, "_file_sha256", fail_on(backup._file_sha256))
+    registry = backup.load_backup_registry(scope=scope)
+    day = date(2026, 3, 9)
+    count = backup.backup_snapshot(registry, today=day, scope=scope)
+    if failure == "registered":
+        assert count == 0
+    else:
+        assert count == 1
+        warning = capsys.readouterr().err
+        assert stray.name in warning and "could not be copied" in warning
+        with zipfile.ZipFile(backup._scope_directory(scope) / f"daily/{day}.zip") as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+            assert set(manifest["files"]) == {"state/finance.md.age"}
+
+
+@pytest.mark.parametrize("link_kind", ["checkout", "parent"])
+def test_linked_checkout_keeps_vault_and_backups_working(
+    mock_backup_env, synthetic_age_key, monkeypatch, capsys, link_kind,
+):
+    import sys
+
+    import state_guard
+    import state_restore
+    import vault
+    from catchup_core.vault import AgeVault, VaultError, registered_ciphertexts, unregistered_ciphertexts
+    from tests._fixtures import write_test_state_registry
+
+    real = mock_backup_env
+    link = real / "linked"
+    try:
+        link.symlink_to(real if link_kind == "checkout" else real.parent, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+    root = link if link_kind == "checkout" else link / real.name
+    state = root / "state"
+    monkeypatch.setitem(backup._config, "ARTHA_DIR", root)
+    monkeypatch.setitem(backup._config, "STATE_DIR", state)
+    monkeypatch.setitem(backup._config, "CONFIG_DIR", root / "config")
+    monkeypatch.setitem(backup._config, "SENSITIVE_FILES", ["finance"])
+    for module in (state_guard, vault):
+        monkeypatch.setattr(module, "ARTHA_DIR", root)
+        monkeypatch.setattr(module, "STATE_DIR", state)
+    monkeypatch.setattr(state_guard, "STATIC_RECOVERY_CURSOR_PATHS", ())
+    monkeypatch.setattr(state_restore, "ROOT", real)
+    monkeypatch.setattr(state_restore, "STATE_DIR", real / "state")
+    monkeypatch.setenv("ARTHA_STATE_BACKUP_DIR", str(real / "protection"))
+    identity, recipient = synthetic_age_key
+    for module in (vault, backup, foundation):
+        monkeypatch.setattr(module, "get_private_key", lambda: identity)
+    monkeypatch.setattr(vault, "get_public_key", lambda: recipient)
+    write_test_state_registry(root, "state/finance.md.age", "state/linked.md.age")
+    text = "---\ndomain: finance\n---\n" + "fixture " * 40 + "\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+    vault.do_write("finance", expected_revision="")
+    path = state / "finance.md.age"
+    core = AgeVault(state, identity=lambda: identity, recipient=recipient)
+    assert core.read("finance") == text
+    assert path in registered_ciphertexts(root)
+    assert unregistered_ciphertexts(root) == []
+    assert [row[3] for row in vault._iter_sensitive_files()] == [path]
+    monkeypatch.setitem(backup._config, "STATE_DIR", real / "state")
+    assert [row[3] for row in vault._iter_sensitive_files()] == [path.resolve()]
+    assert state_restore._target(str(path)) == path.resolve()
+    vault.do_status()
+    assert "[ENCRYPTED] finance.md.age" in capsys.readouterr().out
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    vault.do_read_file(str(path))
+    assert capsys.readouterr().out == text
+
+    for scope in ("personal-state-files", "combined-state-files"):
+        registry = backup.load_backup_registry(scope=scope)
+        assert backup.backup_snapshot(registry, today=date(2026, 3, 9), scope=scope) == 1
+        code, message = state_guard.snapshot(state, scope=scope)
+        assert code == 0, message
+        code, message = state_guard.drill(state, scope=scope)
+        assert code == 0, message
+
+    linked = state / "linked.md.age"
+    linked.symlink_to(path.resolve())
+    with pytest.raises(VaultError, match="linked encrypted State File"):
+        core.read("linked")
+    with pytest.raises(VaultError, match="linked encrypted State File"):
+        core.write("linked", text)
+    with pytest.raises(ValueError, match="linked path component"):
+        backup._validate_source_path(linked)
+    with pytest.raises(ValueError, match="linked encrypted State File"):
+        state_restore._target(str(linked))
+    assert backup.do_file_snapshot(linked) != 0
+    assert not linked.with_name(linked.name + ".pre-write.bak").exists()
+
+
+@pytest.mark.parametrize("scope", ["combined-state-files", "personal-state-files"])
+def test_gfs_keeps_unregistered_ciphertext_opaque(mock_backup_env, synthetic_age_key, monkeypatch, capsys, scope):
+    root = mock_backup_env
+    identity, recipient = synthetic_age_key
+    monkeypatch.setattr(backup, "get_private_key", lambda: identity)
+    monkeypatch.setenv("ARTHA_AGE_KEY", identity)
+    monkeypatch.setitem(backup._config, "SENSITIVE_FILES", ["finance"])
+    (root / "config/state_registry.yaml").write_text("state_files:\n  - path: state/finance.md.age\n")
+    known = root / "state/finance.md.age"
+    known.write_bytes(backup._age_encrypt_bytes(recipient, b"---\ndomain: finance\n---\n" + b"fixture " * 40))
+    stray = root / "state/example_unregistered.md.age"
+    stray.write_bytes(b"opaque fixture; not an age payload")
+    registry = backup.load_backup_registry(scope=scope)
+    day = date(2026, 3, 9)
+    assert backup.backup_snapshot(registry, today=day, scope=scope) == 2
+    assert capsys.readouterr().err.count(stray.name) == 1
+    archive = backup._scope_directory(scope) / "daily/2026-03-09.zip"
+    with zipfile.ZipFile(archive) as zf:
+        record = json.loads(zf.read("manifest.json"))["files"]["state/" + stray.name]
+        assert zf.read(record["data"]["entry"]) == stray.read_bytes()
+    backup.do_validate_backup(date_str=day.isoformat(), registry=registry, scope=scope)
+    original = known.read_bytes()
+    known.unlink()
+    backup._restore_from_zip(archive, None, dry_run=False, confirm=True, scope=scope)
+    assert known.read_bytes() == original
+    assert stray.read_bytes() == b"opaque fixture; not an age payload"
+    assert stray.name in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # §1 GFS Tier Logic
 # ---------------------------------------------------------------------------

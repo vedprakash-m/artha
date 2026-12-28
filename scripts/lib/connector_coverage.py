@@ -1509,6 +1509,70 @@ class CoverageStore:
             pass
         return {"connectors": {}}
 
+    def observe_rss_loss(self, tag: str, url: str, observed: set[str] | None, emitted: set[str]) -> None:
+        """Remember bounded, content-free evidence until a verified Briefing shows it."""
+        if not isinstance(tag, str) or not re.fullmatch(r"[\w .-]{1,64}", tag):
+            tag = "unnamed feed"
+        key = hashlib.sha256(f"{tag}\0{url}".encode()).hexdigest()
+        with _coverage_publication_fence(self.path):
+            data = self._load_for_write()
+            feeds = data.setdefault("rss_loss", {})
+            previous = feeds.get(key, {})
+            if observed is None:
+                row = {**previous, "failed": True}
+            else:
+                def fingerprints(items: set[str]) -> set[str]:
+                    return {hashlib.sha256(item.encode()).hexdigest() for item in items}
+
+                old = set(previous.get("pending", []))
+                available, read = fingerprints(observed), fingerprints(emitted)
+                already_read = set(previous.get("read", []))
+                discarded = (set(previous.get("discarded", [])) | (old - available)) - read
+                reported = set(previous.get("reported", []))
+                pending = available - read - already_read - reported - discarded
+                row = {
+                    "tag": tag,
+                    "pending": sorted(pending)[:100],
+                    "discarded": sorted(discarded)[:100],
+                    "reported": sorted(reported - read)[:100],
+                    "read": (sorted(read) + sorted((already_read & available) - read))[:100],
+                    "possible": bool(previous.get("possible") or (
+                        previous.get("failed") and len(available) >= 100 and not pending and not discarded
+                    )),
+                }
+            if row != previous and (previous or row.get("pending") or row.get("failed") or row.get("read")):
+                feeds[key] = row
+                self._write(data)
+
+    def rss_loss_notices(self, data: dict | None = None) -> dict[str, str]:
+        notices = {}
+        for key, row in (self.load() if data is None else data).get("rss_loss", {}).items():
+            count = len(row.get("pending", [])) + len(row.get("discarded", []))
+            receipt = f"{key}:{self._row_revision(row)}"
+            if count:
+                noun = "item" if count == 1 else "items"
+                notices[receipt] = f"RSS {row['tag']}: at least {count} {noun} lost from collection at the item limit"
+            elif row.get("possible"):
+                notices[receipt] = f"RSS {row['tag']}: items may have been lost while the feed was unavailable; count unknown"
+        return notices
+
+    def acknowledge_rss_loss(self, shown: dict[str, str]) -> None:
+        if not shown:
+            return
+        with _coverage_publication_fence(self.path):
+            data = self._load_for_write()
+            current = self.rss_loss_notices(data)
+            changed = False
+            for receipt, notice in shown.items():
+                if current.get(receipt) != notice:
+                    continue
+                row = data["rss_loss"][receipt.split(":", 1)[0]]
+                row["reported"] = sorted(set(row.get("reported", [])) | set(row.get("pending", [])))[:100]
+                row.update(pending=[], discarded=[], possible=False)
+                changed = True
+            if changed:
+                self._write(data)
+
     def _load_for_write(self) -> dict[str, Any]:
         if self.untrusted_path().exists():
             raise OSError("coverage ledger is untrusted")
@@ -2523,6 +2587,7 @@ def line_from_store(store: "CoverageStore | None" = None, now: str | None = None
         data, current_run_id = {}, None
     else:
         data = committed_data if committed_data is not None else store.load()
+    rss_notices = store.rss_loss_notices(data)
     # Only the result supplied by this run can establish a current archive check.
     archive = "MyChronicles"
     local = Path(os.environ.get("ARTHA_LOCAL_DIR") or Path.home() / ".artha-local").expanduser()
@@ -2613,13 +2678,15 @@ def line_from_store(store: "CoverageStore | None" = None, now: str | None = None
         not recorded and not runs and not configured and not archive_recorded and not archive_result
         and not selection_missing
     ):
-        return "Coverage: no fetch recorded — sources were not checked in this Catch-up."
-    if recorded:
+        body = "Coverage: no fetch recorded — sources were not checked in this Catch-up."
+    elif recorded:
         body = _recorded_line(recorded, now)
     elif selection_missing or (raw_entries and not selection_verified and not archived_only):
         body = "Coverage: incomplete: current run selection not verified; no all-clear."
     else:
         body = coverage_line(runs, entries, now=now)
+    if rss_notices:
+        body = body.rstrip(".") + "; " + "; ".join(rss_notices.values()) + "."
     if configured or archive_recorded or archive_result:
         reason = "local enrollment and baseline unavailable" if archive_check_requested else "no current scope check"
         message = archive_result or f"{archive} skipped ({reason})"

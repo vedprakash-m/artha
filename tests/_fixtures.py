@@ -13,6 +13,29 @@ from typing import Any
 from collections.abc import Callable
 
 
+def register_test_connectors(monkeypatch=None, **bindings: str) -> None:
+    """Install exact synthetic name/handler bindings in this test process only."""
+    from lib.capability_scope import _REVIEWED_CONNECTOR_HANDLERS
+
+    for name, handler in bindings.items():
+        approved = frozenset({handler})
+        if monkeypatch is None:
+            _REVIEWED_CONNECTOR_HANDLERS[name] = approved
+        else:
+            monkeypatch.setitem(_REVIEWED_CONNECTOR_HANDLERS, name, approved)
+
+
+def write_test_state_registry(root, *paths: str) -> None:
+    import json
+
+    registry = root / "config" / "state_registry.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(
+        "state_files:\n" + "".join(f"  - path: {json.dumps(path)}\n" for path in paths),
+        encoding="utf-8",
+    )
+
+
 def wait_for(condition: Callable[[], bool], *, timeout: float) -> bool:
     """Poll a real condition with a bounded wait."""
     deadline = monotonic() + timeout

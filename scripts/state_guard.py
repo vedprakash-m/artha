@@ -21,6 +21,7 @@ Commands (all exit non-zero on a problem so callers cannot miss it):
                        the exact pinned membership with live State, then discard; fails loudly on drift.
   mirror-gfs           copy the in-repo GFS catalog (backups/) to ~/.artha-local/gfs-mirror.
   status               one-line summary.
+  changes [Nd]         compare Personal State File names and hashes in backup manifests.
 
 Backup root: $ARTHA_STATE_BACKUP_DIR or ~/.artha-local/state-backups (outside the checkout, 0700).
 """
@@ -39,7 +40,7 @@ if __name__ == "__main__" and "check" in sys.argv:
     sys.dont_write_bytecode = True
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
@@ -249,17 +250,27 @@ def _state_files(state_dir: Path, *, include_work: bool = True) -> list[Path]:
             for entry in entries:
                 path = directory / entry.name
                 if entry.is_dir(follow_symlinks=False):
-                    if entry.name in _EXCLUDE_DIRS or (entry.name == "work" and not include_work):
+                    if (entry.name in _EXCLUDE_DIRS or (entry.name == "work" and not include_work)
+                            or getattr(path, "is_junction", lambda: False)()):
                         continue
                     visit(path)
-                    continue
-                if not entry.is_file(follow_symlinks=False):
                     continue
                 if (path.name in _EXCLUDE_NAMES
                         or path.name.startswith(_EXCLUDE_PREFIXES)
                         or path.suffix not in _INCLUDE_SUFFIXES):
                     continue
-                info = entry.stat(follow_symlinks=False)
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    name = _rel(path, state_dir)
+                    if not _unregistered_snapshot_members(state_dir, [name]):
+                        raise
+                    from backup import _warn_opaque_copy_failed
+
+                    _warn_opaque_copy_failed(name)
+                    continue
                 if info.st_size <= MAX_FILE_BYTES:
                     out.append(path)
 
@@ -278,15 +289,20 @@ def _snapshot_names(snap: Path) -> set[str] | None:
         return None  # damaged: no use as a comparison, and never rotated out
 
 
-def _shrunk(snaps: list[Path], live: set[str], *, include_work: bool) -> tuple[Path, set[str], int, int] | None:
+def _shrunk(
+    snaps: list[Path], live: set[str], *, state_dir: Path, include_work: bool,
+) -> tuple[Path, set[str], int, int] | None:
     """The snapshot to restore from, the missing files and both counts, when too many files are gone.
 
     Catch-up snapshots leave Work out, so Personal files are compared with the newest snapshot, and Work
     files, counted separately, with the newest snapshot that holds Work."""
+    inventories = [(snap, _snapshot_names(snap) or set()) for snap in snaps]
+    optional = _unregistered_snapshot_members(state_dir, live.union(*(names for _, names in inventories)))
+    live = live - optional
     parts = [(lambda names: names - _work_members(names))] + ([_work_members] if include_work else [])
     for part in parts:
-        for snap in reversed(snaps):
-            required = part(_snapshot_names(snap) or set())
+        for snap, names in reversed(inventories):
+            required = part(names - optional)
             if required:
                 have = part(live)
                 if len(have) < len(required) * (1 - SHRINK_LIMIT):
@@ -295,7 +311,7 @@ def _shrunk(snaps: list[Path], live: set[str], *, include_work: bool) -> tuple[P
     return None
 
 
-def _same_snapshot(state_dir: Path, snap: Path, files: dict[str, Path], plan: list[dict]) -> bool:
+def _same_snapshot(state_dir: Path, snap: Path, files: dict[str, Path], plan: list[dict], *, opaque=frozenset()) -> bool:
     manifest = _manifest(snap)
     if set(manifest.get("files", {})) != set(files):
         return False
@@ -304,9 +320,18 @@ def _same_snapshot(state_dir: Path, snap: Path, files: dict[str, Path], plan: li
     for name, path in files.items():
         member = manifest["files"][name]
         plan_member = next((item for item in plan if item.get("restore_path") == name), None)
-        if _source_revision(path, plan_member) != member.get("sha256"):
-            return False
-        streams = _source_streams(path)
+        try:
+            if name in opaque:
+                from backup import _check_opaque_source_resident
+
+                _check_opaque_source_resident(path)
+            if _source_revision(path, plan_member) != member.get("sha256"):
+                return False
+            streams = _source_streams(path)
+        except OSError:
+            if name in opaque:
+                return False
+            raise
         expected = {key: value.get("sha256") for key, value in _snapshot_streams(member).items()}
         if {key: hashlib.sha256(value).hexdigest() for key, value in streams.items()} != expected:
             return False
@@ -410,6 +435,63 @@ def _manifest(snap: Path) -> dict:
     return json.loads((snap / "manifest.json").read_text(encoding="utf-8"))
 
 
+def changes(period: str | None = None) -> tuple[int, str]:
+    """Compare saved Personal inventory entries, without opening snapshot payloads."""
+    if period is not None and not re.fullmatch(r"[1-9]\d{0,3}d", period):
+        return 2, "Use a period such as 7d or 30d."
+
+    def stamp(path: Path) -> datetime:
+        return datetime.strptime(path.name.removesuffix("Z").ljust(21, "0"), "%Y%m%dT%H%M%S%f")
+
+    def snapshot_manifest(folder: Path) -> dict:
+        manifest = folder / "manifest.json"
+        if manifest.is_symlink():
+            raise ValueError
+        result = _manifest(folder)
+        if not isinstance(result["files"], dict):
+            raise ValueError
+        return result
+
+    def effective_scope(folder: Path, manifest: dict) -> str:
+        return manifest.get("scope", PERSONAL_SCOPE if folder.parent.name == PERSONAL_SCOPE else COMBINED_SCOPE)
+
+    def personal_files(files: dict) -> dict:
+        result = {}
+        for name, row in files.items():
+            path = PureWindowsPath(name)
+            if "work" in {part.casefold() for part in path.parts}:
+                continue
+            if (not name or not name.isprintable() or path.drive or path.anchor or ".." in path.parts
+                    or "\\" in name or not isinstance(row, dict)
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(row.get("sha256", "")))):
+                raise ValueError
+            result[name] = (row["sha256"], {
+                key: meta.get("sha256") for key, meta in _snapshot_streams(row).items()
+            })
+        return result
+
+    try:
+        root = backup_root()
+        snapshots = sorted((*list_snapshots(root), *list_snapshots(root, scope=PERSONAL_SCOPE)), key=stamp)
+        newest, *old = reversed(snapshots)
+        newest_manifest = snapshot_manifest(newest)
+        scope = effective_scope(newest, newest_manifest)
+        cutoff = stamp(newest) - timedelta(days=int(period[:-1])) if period else stamp(newest)
+        baseline = next((manifest for path in old if stamp(path) <= cutoff and stamp(path) < stamp(newest)
+                         and effective_scope(path, manifest := snapshot_manifest(path)) == scope), None)
+        if baseline is None:
+            return 1, "No State File backup snapshot of the same scope before the requested period."
+        previous, current = personal_files(baseline["files"]), personal_files(newest_manifest["files"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 1, "State File backup comparison is unavailable."
+    rows = [
+        *(f"Changed: {name}" for name in sorted(previous.keys() & current.keys()) if previous[name] != current[name]),
+        *(f"New: {name}" for name in sorted(current.keys() - previous.keys())),
+        *(f"Missing: {name}" for name in sorted(previous.keys() - current.keys())),
+    ]
+    return 0, "\n".join(rows) if rows else "No Personal State File changes between the snapshots."
+
+
 def _manifest_member(snap: Path, name: str) -> Path:
     candidate = Path(name)
     if (
@@ -501,6 +583,7 @@ def _scope_files(
     files = {}
     try:
         registry = backup.load_backup_registry(scope=scope)
+        opaque = backup._unregistered_backup_paths(state_dir.absolute().parent, registry)
     except BaseException as exc:
         return {}, [], f"backup registry is unavailable: {type(exc).__name__}"
     state_root = Path(state_dir).resolve()
@@ -520,14 +603,23 @@ def _scope_files(
                 "🔴 WORK PROTECTION: caller-supplied Work member in Personal scope"
             )
         try:
+            if restore_path in opaque:
+                backup._check_opaque_source_resident(candidate)
             candidate = backup._validate_source_path(
                 candidate,
                 additional_roots=(Path(state_dir), ARTHA_DIR / "config"),
             )
-        except (OSError, ValueError) as exc:
+            if not candidate.is_file():
+                if restore_path not in opaque:
+                    return files, plan, f"missing planned member: {restore_path}"
+                raise FileNotFoundError(candidate)
+        except OSError as exc:
+            if restore_path in opaque:
+                backup._warn_opaque_copy_failed(restore_path)
+                continue
             return files, plan, f"source validation failed: {exc}"
-        if not candidate.is_file():
-            return files, plan, f"missing planned member: {restore_path}"
+        except ValueError as exc:
+            return files, plan, f"source validation failed: {exc}"
         candidate_absolute = candidate.absolute()
         source = candidate.resolve()
         try:
@@ -565,9 +657,15 @@ def _scope_files(
         if os.name == "nt":
             if str(candidate_absolute) != str(source):
                 return {}, [], f"planned member case mismatch: {restore_path}"
-        source_revision = _source_revision(
-            source, {"class": str(entry.get("source_type", ""))},
-        )
+        try:
+            source_revision = _source_revision(
+                source, {"class": str(entry.get("source_type", ""))},
+            )
+        except OSError:
+            if restore_path not in opaque:
+                raise
+            backup._warn_opaque_copy_failed(restore_path)
+            continue
         plan_entry = {
             "owner": "personal",
             "class": str(entry.get("source_type", "")),
@@ -577,7 +675,13 @@ def _scope_files(
             "required_streams": [],
         }
         if os.name == "nt":
-            streams = backup._read_named_streams(source)
+            try:
+                streams = backup._read_named_streams(source)
+            except OSError:
+                if restore_path not in opaque:
+                    raise
+                backup._warn_opaque_copy_failed(restore_path)
+                continue
             plan_entry["required_streams"] = [
                 {"name": name, "sha256": hashlib.sha256(streams[name]).hexdigest()}
                 for name in sorted(streams)
@@ -810,6 +914,24 @@ def _snapshot_locked(
             for item in plan
             if item.get("restore_path") in approved_inventory
         ]
+    from catchup_core.vault import VaultError, has_state_registry_context, unregistered_ciphertexts
+
+    checkout = state_dir.absolute().parent
+    try:
+        opaque = _unregistered_snapshot_members(state_dir, file_map)
+        unknown = opaque
+        if state_dir.name == "state" and has_state_registry_context(checkout):
+            observed = unregistered_ciphertexts(checkout)
+            if include_work and scope == COMBINED_SCOPE:
+                observed += unregistered_ciphertexts(checkout, work=True)
+            unknown |= frozenset(path.relative_to(state_dir.absolute()).as_posix() for path in observed)
+    except VaultError as exc:
+        return 3, f"REFUSED: {exc}"
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        print(f"Opaque recovery copy only; unregistered encrypted State Files: {names}", file=sys.stderr)
+        if held_out := unknown - opaque:
+            print(f"Not in the recovery copy: {', '.join(sorted(held_out))}", file=sys.stderr)
     files = sorted(file_map.values(), key=lambda path: str(path))
     if not files:
         return 3, "no State Files found - nothing to snapshot (is state/ wiped?)"
@@ -823,18 +945,19 @@ def _snapshot_locked(
     snaps = list_snapshots(root, scope=COMBINED_SCOPE)
     if snaps and not force:
         prev = _manifest(snaps[-1])
-        if lost := _shrunk(snaps, set(file_map), include_work=include_work):
+        if lost := _shrunk(snaps, set(file_map), state_dir=state_dir, include_work=include_work):
             return 3, (f"REFUSED: state has {lost[2]} files, snapshot {lost[0].name} has {lost[3]} "
                        f"(lost >{int(SHRINK_LIMIT * 100)}%). Investigate; use --force only if intended.")
         if (
             datetime.fromisoformat(prev["created"]).date() == datetime.now(timezone.utc).date()
-            and _same_snapshot(state_dir, snaps[-1], file_map, plan)
+            and _same_snapshot(state_dir, snaps[-1], file_map, plan, opaque=opaque)
         ):
             return changed() or (0, f"snapshot {snaps[-1].name}: {len(files)} files unchanged")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     tmp = root / f".tmp-{stamp}"
     _ensure_private_directory(tmp)
     entries = {}
+    skipped = set()
     stream_root = ".streams"
     member_roots = {Path(name).parts[0].casefold() for name in file_map}
     while stream_root.casefold() in member_roots:
@@ -850,6 +973,8 @@ def _snapshot_locked(
                 (item for item in plan if item["restore_path"] == rel),
                 None,
             )
+            opaque_revision = None
+            opaque_streams = {}
             if (
                 (plan_member and plan_member["class"] == "local_db")
                 or p.suffix.lower() in {".db", ".sqlite", ".sqlite3"}
@@ -862,18 +987,37 @@ def _snapshot_locked(
                     stream.flush()
                     os.fsync(stream.fileno())
             else:
-                shutil.copy2(p, dest)
+                try:
+                    if rel in opaque:
+                        backup._check_opaque_source_resident(p)
+                    shutil.copy2(p, dest)
+                    if rel in opaque:
+                        opaque_revision = _source_revision(p, plan_member)
+                        opaque_streams = _source_streams(p)
+                except OSError:
+                    if rel not in opaque:
+                        raise
+                    dest.unlink(missing_ok=True)
+                    skipped.add(rel)
+                    backup._warn_opaque_copy_failed(rel)
+                    continue
                 os.chmod(dest, 0o600)
             digest = _sha256(dest)
+            if rel in opaque and (opaque_revision != digest or (plan_member and plan_member["revision"] != digest)):
+                dest.unlink()
+                skipped.add(rel)
+                backup._warn_opaque_copy_failed(rel)
+                continue
             if plan_member is not None:
                 if digest != plan_member["revision"]:
                     raise OSError("State File snapshot changed during capture")
-            elif _source_revision(p) != digest:
+            elif rel not in opaque and _source_revision(p) != digest:
                 raise OSError("State File snapshot checksum mismatch")
             entries[rel] = {"sha256": digest, "size": dest.stat().st_size}
             if os.name == "nt":
                 stream_meta = {}
-                for name, content in sorted(_source_streams(p).items()):
+                streams = opaque_streams if rel in opaque else _source_streams(p)
+                for name, content in sorted(streams.items()):
                     identity = hashlib.sha256(
                         f"{rel}\0{name}".encode("utf-8"),
                     ).digest()
@@ -896,6 +1040,10 @@ def _snapshot_locked(
                     }
                 if stream_meta or scope == PERSONAL_SCOPE:
                     entries[rel]["streams"] = stream_meta
+        if not entries:
+            shutil.rmtree(tmp)
+            return 3, "no readable State Files found - nothing to snapshot"
+        plan = [item for item in plan if item["restore_path"] not in skipped]
         body = {
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "inventory_revision": _inventory_revision(entries),
@@ -930,7 +1078,7 @@ def _snapshot_locked(
         raise
     try:
         rejected = None if changed() else _verify_snapshot(
-            final, decrypt=bool(snaps), required_plan=plan, age=age)[0] != 0
+            final, decrypt=bool(snaps), required_plan=plan, age=age, opaque=opaque)[0] != 0
     except Exception:
         shutil.rmtree(final, ignore_errors=True)
         if not (refused := changed()):
@@ -993,6 +1141,7 @@ def _decrypt_ok(path: Path, age: str | None = None) -> tuple[bool, str]:
 
 def _verify_snapshot(
     snap: Path, *, decrypt: bool, required_plan: list[dict] | None = None, age: str | None = None,
+    opaque: frozenset[str] = frozenset(),
 ) -> tuple[int, str]:
     man, bad = _manifest(snap), []
     plan = man.get("plan") or []
@@ -1013,7 +1162,7 @@ def _verify_snapshot(
             continue
         if not p.is_file() or _sha256(p) != meta["sha256"]:
             bad.append(f"{name}: hash mismatch or missing")
-        elif decrypt and name.endswith(".age"):
+        elif decrypt and name.endswith(".age") and name not in opaque:
             ok, why = _decrypt_ok(p, age)
             if not ok:
                 bad.append(f"{name}: {why}")
@@ -1049,10 +1198,30 @@ def verify(*, decrypt: bool = True, scope: str = DEFAULT_SCOPE) -> tuple[int, st
     if not snaps:
         return 1, "NO SNAPSHOT to verify"
     snap = snaps[-1]
-    code, msg = _verify_snapshot(snap, decrypt=decrypt)
+    from catchup_core.vault import VaultError
+
+    try:
+        unknown = _unregistered_snapshot_members(STATE_DIR, _manifest(snap)["files"])
+    except VaultError as exc:
+        return 1, f"REFUSED: {exc}"
+    code, msg = _verify_snapshot(snap, decrypt=decrypt, opaque=unknown)
     if code == 0:
         msg += " (hashes + decrypt)" if decrypt else " (hashes)"
+    if unknown:
+        msg += f"; opaque bytes only: {', '.join(sorted(unknown))}"
     return code, msg
+
+
+def _unregistered_snapshot_members(state_dir: Path, members) -> frozenset[str]:
+    from catchup_core.vault import has_state_registry_context, registered_ciphertexts
+
+    root = state_dir.absolute().parent
+    if not has_state_registry_context(root):
+        return frozenset()
+
+    registered = {path.relative_to(root).as_posix() for path in registered_ciphertexts(root)}
+    return frozenset(name for name in members if Path(name).suffix.casefold() == ".age"
+                     and (name if name.startswith("state/") else f"state/{name}") not in registered)
 
 
 def restore(
@@ -1061,6 +1230,7 @@ def restore(
     scope: str = DEFAULT_SCOPE,
     approved_members: set[str] | None = None,
     work_allowed: bool = False,
+    _state_dir: Path | None = None,
 ) -> tuple[int, str]:
     """Copy a snapshot (default: newest) into an EMPTY destination folder, verifying every hash."""
     snaps = list_snapshots(scope=scope)
@@ -1070,12 +1240,18 @@ def restore(
     dest = Path(dest)
     if dest.exists() and any(dest.iterdir()):
         return 1, f"REFUSED: {dest} is not empty; restore never overwrites existing files"
-    _ensure_private_directory(dest)
     man, bad = _manifest(snap), []
     plan = man.get("plan") or []
     members = set(man["files"]) if approved_members is None else approved_members
     if not members <= set(man["files"]):
         return 1, "RESTORE FAILED approved inventory is not present in snapshot"
+    from catchup_core.vault import VaultError
+
+    try:
+        unknown = _unregistered_snapshot_members(_state_dir or STATE_DIR, members)
+    except VaultError as exc:
+        return 1, f"REFUSED: {exc}"
+    members = members - unknown
     held_members = {name for name in members if _is_held_work_member(name)}
     if held_members and not (
         scope == COMBINED_SCOPE
@@ -1083,6 +1259,7 @@ def restore(
         and approved_members is not None
     ):
         return 1, "REFUSED: Work recovery is not explicitly authorized"
+    _ensure_private_directory(dest)
     for name in sorted(members):
         meta = man["files"][name]
         plan_member = next(
@@ -1152,7 +1329,8 @@ def restore(
                 bad.append(f"{name}: restored stream set mismatch")
     if bad:
         return 1, f"RESTORE FAILED hash check for: {', '.join(bad[:5])}"
-    return 0, f"restored {len(members)} files from {snap.name} to {dest}"
+    warning = f"; skipped unregistered encrypted State Files: {', '.join(sorted(unknown))}" if unknown else ""
+    return 0, f"restored {len(members)} files from {snap.name} to {dest}{warning}"
 
 
 def drill(
@@ -1209,12 +1387,14 @@ def drill(
             if not (scope == COMBINED_SCOPE and _is_held_work_member(relative))
             and relative.rsplit("/", 1)[-1] != ".handoff.json"
         }
+        opaque = _unregistered_snapshot_members(state_dir, approved_members)
         code, msg = restore(
             restored,
             snapshot_name=snap.name,
             scope=scope,
-            approved_members=approved_members,
+            approved_members=approved_members - opaque,
             work_allowed=work_allowed,
+            _state_dir=state_dir,
         )
         if code:
             result = (1, "🔴 RESTORE DRILL FAILED: " + msg)
@@ -1227,7 +1407,7 @@ def drill(
             bad = []
             if decrypt:
                 for p in files:
-                    if p.name.endswith(".age"):
+                    if p.name.endswith(".age") and _rel(p, restored) not in opaque:
                         ok, why = _decrypt_ok(p)
                         if not ok:
                             bad.append(f"{_rel(p, restored)}: {why}")
@@ -1242,8 +1422,12 @@ def drill(
             live = {name: path for name, path in live.items()
                     if name.rsplit("/", 1)[-1] != ".handoff.json"}
             restored_by_name = {_rel(p, restored): p for p in files}
-            expected = approved_members
-            if _plan_without_os_managed_streams(manifest.get("plan", [])) != _plan_without_os_managed_streams(plan):
+            ignored = opaque | _unregistered_snapshot_members(state_dir, live)
+            live = {name: path for name, path in live.items() if name not in ignored}
+            expected = approved_members - ignored
+            old_plan = [item for item in manifest.get("plan", []) if item.get("restore_path") not in ignored]
+            plan = [item for item in plan if item["restore_path"] not in ignored]
+            if _plan_without_os_managed_streams(old_plan) != _plan_without_os_managed_streams(plan):
                 bad.append("live pinned plan no longer matches snapshot")
             expected_cursor_paths = sorted(
                 expected_cursor_paths_from_inventory(
@@ -1338,7 +1522,9 @@ def drill(
                     f"{' (decrypted)' if decrypt else ''}; 0 changed and 0 absent"
                     f"; reconstructable_progress_missing={reconstructable_progress_missing}",
                 )
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                if ignored:
+                    result = (0, result[1] + f"; opaque bytes only: {', '.join(sorted(ignored))}")
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         result = (1, f"🔴 RESTORE DRILL FAILED: {type(exc).__name__}: {exc}")
     finally:
         cleanup_error = cleanup()
@@ -1716,7 +1902,13 @@ def check(state_dir: Path = STATE_DIR, *, max_age_hours: float = DEFAULT_MAX_AGE
             )
         return 1, f"🔴 STATE PROTECTION UNAVAILABLE: {plan_error}"
     prev_n = len(man["files"])
-    if lost := _shrunk(snaps, set(live), include_work=True):
+    from catchup_core.vault import VaultError
+
+    try:
+        lost = _shrunk(snaps, set(live), state_dir=state_dir, include_work=True)
+    except VaultError as exc:
+        return 1, f"🔴 STATE PROTECTION UNAVAILABLE: {exc}"
+    if lost:
         snap, missing, have, had = lost
         return 1, (f"🔴 STATE SHRANK: {have} files now vs {had} in snapshot {snap.name}; "
                    f"missing e.g. {', '.join(sorted(missing)[:6])}. Do NOT proceed; restore from "
@@ -1764,7 +1956,11 @@ def main(argv: list[str]) -> int:
         return 2
     argv = cleaned
     cmd = argv[0] if argv else "status"
-    if cmd == "snapshot":
+    if cmd == "changes":
+        if len(argv) > 2 or managed_requested:
+            return 2
+        code, msg = changes(argv[1] if len(argv) == 2 else None)
+    elif cmd == "snapshot":
         code, msg = snapshot(
             state_dir=STATE_DIR,
             force="--force" in argv,

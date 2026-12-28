@@ -592,6 +592,37 @@ def test_work_mcp_interactive_helper_selects_the_correct_existing_app_interface(
     assert seen[0]['scopes'] == graph._MCP_WORK_SCOPES
 
 
+def test_personal_graph_setup_and_renewal_do_not_request_shared_task_write(providers, monkeypatch):
+    _, graph, _, _ = providers
+    seen = []
+
+    class FakeApp:
+        def acquire_token_interactive(self, **kwargs):
+            seen.append(kwargs["scopes"])
+            return {"access_token": "synthetic-new"}
+
+        def acquire_token_by_refresh_token(self, *, refresh_token, scopes):
+            assert refresh_token == "synthetic-existing-grant"
+            seen.append(scopes)
+            return {"access_token": "synthetic-refreshed"}
+
+    monkeypatch.setattr(graph, "_build_app", lambda *a, **kw: FakeApp())
+    graph._acquire_token_interactive("synthetic-client")
+    graph._acquire_token_silent("synthetic-client", {"refresh_token": "synthetic-existing-grant"})
+    assert [set(scopes) for scopes in seen] == [
+        {"Mail.Read", "Calendars.Read", "User.Read", "Tasks.ReadWrite", "Notes.Read"},
+    ] * 2
+
+
+def test_personal_graph_reuses_a_valid_existing_grant(providers, monkeypatch):
+    _, graph, _, _ = providers
+    token = {"access_token": "synthetic-existing", "scope": "Mail.Read Tasks.ReadWrite.Shared"}
+    monkeypatch.setattr(graph, "_load_token", lambda **_: token)
+    monkeypatch.setattr(graph, "_token_lifetime", lambda _: 3600)
+    monkeypatch.setattr(graph, "_build_app", lambda *a, **kw: pytest.fail("existing token was replaced"))
+    assert graph.ensure_valid_token() is token
+
+
 def test_google_loaded_expiry_works_with_the_actual_credentials_library(providers):
     google, _, _, _ = providers
     creds = google.Credentials(token='synthetic-access')

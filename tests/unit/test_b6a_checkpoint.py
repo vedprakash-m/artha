@@ -24,6 +24,9 @@ def test_atomic_publication_uncertainty_is_not_reported_as_unpublished(tmp_path,
 def progress(tmp_path, monkeypatch):
     import checkpoint
     import pipeline
+    from tests._fixtures import register_test_connectors
+
+    register_test_connectors(monkeypatch, test_email="connectors.google_email", other_email="connectors.google_email")
 
     root = tmp_path / "installation"
     if sys.platform == "win32":
@@ -769,6 +772,8 @@ import json, sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import pipeline
+from tests._fixtures import register_test_connectors
+register_test_connectors(test_email="connectors.google_email")
 path, registry, output, ready, go = map(Path, sys.argv[2:7])
 pipeline._CHECKPOINT_JSON = path
 pipeline._CONNECTORS_YAML = registry
@@ -1390,6 +1395,8 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import pipeline
 from lib.connector_coverage import ConnectorRun
+from tests._fixtures import register_test_connectors
+register_test_connectors(test_email="connectors.google_email")
 path, registry, ready = map(Path, sys.argv[2:5])
 pipeline._CHECKPOINT_JSON = path
 pipeline._CONNECTORS_YAML = registry

@@ -368,6 +368,50 @@ def test_f16_finish_accepts_exact_seal_on_this_host_only(install, monkeypatch):
     assert _owner_check(install, monkeypatch, "second")[0] == 20
 
 
+@pytest.mark.parametrize("draft_text", ["Synthetic Briefing.\n", "Synthetic Briefing.\n🔒 PII: zero leaks confirmed.\n"])
+def test_finish_writes_one_factual_privacy_footer(install, draft_text):
+    run = _ready(install)
+    draft = install.draft("first", run["run_id"], draft_text)
+    code, result = install.call("first", ["finish", "--run-id", run["run_id"], "--briefing", draft])
+    assert code == 0 and result["text"].count("PII:") == 1
+    assert "PII: Final Briefing passed the document scan." in result["text"]
+    assert "zero leaks confirmed" not in result["text"]
+    assert result["text"] in _text(_archive(install)[0])
+
+
+def test_rss_loss_is_acknowledged_only_after_saved_briefing(install, monkeypatch):
+    run = _ready(install)
+    monkeypatch.setenv("TEST_HOOK", """
+from lib.connector_coverage import CoverageStore
+CoverageStore().observe_rss_loss("Example news", "https://example.invalid/feed", {"one", "two"}, {"one"})
+""")
+    lost = _finish(install, run)
+    monkeypatch.delenv("TEST_HOOK")
+    assert any(line.startswith("Coverage:") and "RSS Example news: at least 1 item" in line
+               for line in lost["text"].splitlines())
+    assert lost["text"] in _text(_archive(install)[0])
+    next_run = _ready(install)
+    assert "RSS Example news" not in _finish(install, next_run)["text"]
+
+
+@pytest.mark.parametrize("source", ["rss", "archive"])
+def test_finish_preserves_briefing_when_generated_detail_fails_scan(install, monkeypatch, source):
+    run = _ready(install)
+    monkeypatch.setenv("TEST_HOOK", f"""
+from lib import connector_coverage
+if {source!r} == "rss":
+    connector_coverage.CoverageStore().observe_rss_loss(
+        "123-45-6789", "https://example.invalid/feed", {{"one", "two"}}, {{"one"}},
+    )
+else:
+    connector_coverage.check_personal_archive = lambda *_a: "Unsafe detail: 123-45-6789"
+""")
+    result = _finish(install, run)
+    assert "Synthetic Briefing." in result["text"] and "123-45-6789" not in result["text"]
+    assert "PII: Final Briefing passed the document scan." in result["text"]
+    assert result["text"] in _text(_archive(install)[0])
+
+
 @pytest.mark.parametrize("changed", [None, "manifest", "file", "conflict", "progress", "pending", "legacy", "unreadable"])
 def test_f16_acceptance_replay_after_clean_seal(install, monkeypatch, changed):
     run = _ready(install)
@@ -503,6 +547,14 @@ def test_t1_ordinary_day_repeat_close_interrupt_and_connector_loss(install):
     assert rows[-1]["fetched_through"]["rss_feed"] == rows[-2]["fetched_through"]["rss_feed"]
     assert "rss_feed" in "\n".join(path.read_text(encoding="utf-8") for path in _archive(install)).lower()
     assert not (install.root / "first" / "catchup" / fifth["run_id"]).exists()
+
+
+def test_catchup_finishes_with_unregistered_ciphertext_left_in_place(install):
+    stray = install.root / "state" / "example_unregistered.yaml.age"
+    stray.write_bytes(b"opaque fixture, not an age payload")
+    _finish(install, _ready(install))
+    assert len(_rows(install)) == _count(install) == 1
+    assert stray.read_bytes() == b"opaque fixture, not an age payload"
 
 
 def test_real_collection_uses_one_slot_and_plain_connector_results(install):

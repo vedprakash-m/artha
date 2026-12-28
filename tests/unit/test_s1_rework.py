@@ -39,10 +39,15 @@ def test_t09_inventory_and_cold_cache(fixture_root, s1_run, tmp_path, script, ar
 
 
 def test_t09_dashboard_never_decrypts_to_disk(fixture_root, s1_run, tmp_path):
-    state = fixture_root / "state"
+    from tests._fixtures import write_test_state_registry
+
+    root = tmp_path / "registered"
+    shutil.copytree(fixture_root, root)
+    write_test_state_registry(root, "state/finance.md.age")
+    state = root / "state"
     (state / "finance.md.age").write_bytes(b"synthetic sealed")
     try:
-        result, attempts = s1_run(fixture_root, tmp_path, "dashboard_view.py", ["--format", "digest"], fake_age=True)
+        result, attempts = s1_run(root, tmp_path, "dashboard_view.py", ["--format", "digest"], fake_age=True)
         assert attempts == [], result.stderr
         assert result.returncode == 0 and "Synthetic excerpt" in result.stdout
         assert "finance" in result.stdout.lower() and "not available" not in result.stdout.lower()

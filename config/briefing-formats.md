@@ -75,9 +75,10 @@ Show ONLY if any active goal has: `next_action_date` in the past, OR `last_progr
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 [N] emails → [N] actionable items · signal:noise [N]:[N] · next catch-up: [time]
-🔒 PII: [N] scanned · [N] redacted · [N] patterns
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
+
+The application adds the PII footer after checking the final Briefing.
 
 ### 8.2 Design rules
 - Empty sections are **stated**, not hidden: write "No new activity." not silence
@@ -197,9 +198,10 @@ Period: [start date] → [end date] | [N] emails | [N] days
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 [N] emails → [N] actionable items · [N] days compressed · next catch-up: [time]
-🔒 PII: [N] scanned · [N] redacted · [N] patterns
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
+
+The application adds the PII footer after checking the final Briefing.
 
 ### 8.8 Flash Briefing (gap < 4 hours)
 Maximum 8 lines. ≤30 seconds reading time. No domain sections, no greetings, no goals.
@@ -215,8 +217,9 @@ Since [last catch-up time] | [N] emails
 [1 consequence forecast line, if applicable]
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Say "more" for full briefing
-🔒 PII: [N] scanned · [N] redacted · [N] patterns
 ```
+The application adds the PII footer after checking the final Briefing.
+
 **Design rules:** No domain sections. No relationship pulse. No goals. Critical/Urgent only. If no alerts: "✅ All clear since [time]. [N] emails, nothing actionable."
 
 ### 8.9 Deep Briefing (user requests `/catch-up deep`)

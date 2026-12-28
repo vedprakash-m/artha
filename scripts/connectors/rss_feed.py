@@ -128,7 +128,7 @@ def _record_id(guid: str, issues: dict[str, int]) -> bool:
 
 
 def _parse_rss_channel(root: ET.Element, feed_url: str, max_results: int, since_dt: datetime | None,
-                       issues: dict[str, int] | None = None) -> list[dict]:
+                       issues: dict[str, int] | None = None, observed: set[str] | None = None) -> list[dict]:
     """Parse RSS 2.0 channel items."""
     items: list[dict] = []
     issues = issues if issues is not None else {}
@@ -171,6 +171,8 @@ def _parse_rss_channel(root: ET.Element, feed_url: str, max_results: int, since_
 
         if not _record_id(guid, issues):
             continue
+        if observed is not None:
+            observed.add(guid)
         if len(items) >= max_results:
             issues["max_results reached"] = issues.get("max_results reached", 0) + 1
             continue
@@ -190,7 +192,7 @@ def _parse_rss_channel(root: ET.Element, feed_url: str, max_results: int, since_
 
 
 def _parse_atom_feed(root: ET.Element, feed_url: str, max_results: int, since_dt: datetime | None,
-                     issues: dict[str, int] | None = None) -> list[dict]:
+                     issues: dict[str, int] | None = None, observed: set[str] | None = None) -> list[dict]:
     """Parse Atom 1.0 feed entries."""
     items: list[dict] = []
     issues = issues if issues is not None else {}
@@ -234,6 +236,8 @@ def _parse_atom_feed(root: ET.Element, feed_url: str, max_results: int, since_dt
 
         if not _record_id(guid, issues):
             continue
+        if observed is not None:
+            observed.add(guid)
         if len(items) >= max_results:
             issues["max_results reached"] = issues.get("max_results reached", 0) + 1
             continue
@@ -252,7 +256,7 @@ def _parse_atom_feed(root: ET.Element, feed_url: str, max_results: int, since_dt
 
 
 def _parse_feed(xml_text: str, feed_url: str, max_results: int, since_dt: datetime | None,
-                issues: dict[str, int] | None = None) -> list[dict]:
+                issues: dict[str, int] | None = None, observed: set[str] | None = None) -> list[dict]:
     """Detect feed format and parse accordingly."""
     try:
         root = ET.fromstring(xml_text)
@@ -262,10 +266,10 @@ def _parse_feed(xml_text: str, feed_url: str, max_results: int, since_dt: dateti
     tag = root.tag.lower()
     # Atom: root tag is {namespace}feed or "feed"
     if tag in (f"{{{_ATOM_NS.lower()}}}feed", "feed"):
-        return _parse_atom_feed(root, feed_url, max_results, since_dt, issues)
+        return _parse_atom_feed(root, feed_url, max_results, since_dt, issues, observed)
     # RSS 2.0: root tag is "rss", "rdf:RDF", or similar
     if tag == "rss" or tag.endswith("}rdf"):
-        return _parse_rss_channel(root, feed_url, max_results, since_dt, issues)
+        return _parse_rss_channel(root, feed_url, max_results, since_dt, issues, observed)
     raise ValueError("Unrecognized feed XML")
 
 
@@ -349,12 +353,16 @@ def fetch(
     since_dt = _since_to_datetime(since)
     max_results = max(0, max_results)
     retry_budget = [20.0]
-    parsed: list[tuple[str, str, str, list[dict], dict[str, int]]] = []
+    from lib.connector_coverage import CoverageStore
+
+    coverage = CoverageStore()
+    observations: list[tuple[str, str, set[str] | None, set[str]]] = []
+    parsed: list[tuple[str, str, str, list[dict], dict[str, int], set[str], str]] = []
     emitted: list[int] = []
     total_yielded = 0
     def emit(index: int):
         nonlocal total_yielded
-        scope, feed_tag, domain_hint, items, issues = parsed[index]
+        scope, feed_tag, domain_hint, items, issues, _, _ = parsed[index]
         if emitted[index] >= len(items) or total_yielded >= max_results:
             return None
         item = items[emitted[index]]
@@ -363,10 +371,11 @@ def fetch(
         return {**item, "source": source_tag or feed_tag, "domain_hint": domain_hint}
 
     def finish(index: int):
-        scope, _tag, _domain, items, issues = parsed[index]
+        scope, tag, _domain, items, issues, observed, url = parsed[index]
         remaining = len(items) - emitted[index]
         if remaining:
             issues["max_results reached"] = issues.get("max_results reached", 0) + remaining
+        observations.append((tag, url, observed, {item["id"] for item in items[:emitted[index]]}))
         if issues:
             for reason, count in issues.items():
                 _report(scope, "truncated", f"{reason}: {count}", records=emitted[index])
@@ -391,12 +400,14 @@ def fetch(
         try:
             xml_text = _fetch_with_retry(url, timeout_seconds, deadline, retry_budget)
         except TimeoutError as exc:
+            observations.append((feed_tag, url, None, set()))
             if deadline is not None and str(exc) == "shared collection deadline exhausted":
                 _report(scope, "truncated", "collection deadline exhausted")
                 continue
             _report(scope, "failed", "fetch error: TimeoutError")
             continue
         except Exception as exc:
+            observations.append((feed_tag, url, None, set()))
             reason = f"fetch error: {type(exc).__name__}"
             if isinstance(exc, urllib.error.HTTPError):
                 reason += f" {exc.code}"
@@ -404,15 +415,17 @@ def fetch(
             continue
         try:
             issues: dict[str, int] = {}
-            items = _parse_feed(xml_text, url, max_results + 1, since_dt, issues)
+            observed: set[str] = set()
+            items = _parse_feed(xml_text, url, max_results + 1, since_dt, issues, observed)
         except (ValueError, TypeError):
+            observations.append((feed_tag, url, None, set()))
             _report(scope, "failed", "parse error: invalid feed XML")
             continue
         rejected = issues.get("record validation failed: missing id", 0)
         if rejected:
             from lib.connector_coverage import report_rejected
             report_rejected(scope, rejected, "record validation failed: missing id")
-        parsed.append((scope, feed_tag, domain_hint, items, issues))
+        parsed.append((scope, feed_tag, domain_hint, items, issues, observed, url))
         emitted.append(0)
         index = len(parsed) - 1
         remaining_capacity = max_results - total_yielded
@@ -425,11 +438,11 @@ def fetch(
                 yield record
         if not fair and emitted[index] == len(items):
             finish(index)
-            parsed[index] = (scope, feed_tag, domain_hint, [], {})
+            parsed[index] = (scope, feed_tag, domain_hint, [], {}, set(), url)
 
     while total_yielded < max_results:
         progress = False
-        for index, (scope, feed_tag, domain_hint, items, issues) in enumerate(parsed):
+        for index, (_, _, _, items, _, _, _) in enumerate(parsed):
             if total_yielded >= max_results:
                 break
             if emitted[index] >= len(items):
@@ -440,9 +453,11 @@ def fetch(
                 yield record
         if not progress:
             break
-    for index, (scope, _tag, _domain, items, issues) in enumerate(parsed):
-        if items or issues:
+    for index, (scope, _tag, _domain, items, issues, observed, _) in enumerate(parsed):
+        if items or issues or observed:
             finish(index)
+    for observation in observations:
+        coverage.observe_rss_loss(*observation)
 
 
 def _report(scope: str, status: str, reason: str = "", *, records: int = 0) -> None:

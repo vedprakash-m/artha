@@ -781,6 +781,43 @@ def test_snapshot_stream_metadata_rejects_invalid_payloads(env, tmp_path, invali
     assert sg.restore(tmp_path / "restored")[0] == 1
 
 
+def test_changes_compares_pinned_manifests_without_exposing_work_or_contents(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sg, "backup_root", lambda: tmp_path)
+    for stamp, files in (
+        ("20300101T000000Z", {"changed.md": "a", "missing.md": "b", "work/old.md": "c"}),
+        ("20300108T000000Z", {"changed.md": "d", "new.md": "e", "WORK/new.md": "f"}),
+    ):
+        snapshot = tmp_path / stamp
+        snapshot.mkdir()
+        (snapshot / "manifest.json").write_text(json.dumps({
+            "files": {path: {"sha256": letter * 64} for path, letter in files.items()},
+        }), encoding="utf-8")
+    assert sg.main(["changes", "7d"]) == 0
+    result = capsys.readouterr().out
+    assert "Changed: changed.md" in result and "New: new.md" in result and "Missing: missing.md" in result
+    assert "work/" not in result.casefold() and "aaaa" not in result
+    assert sg.main(["changes", "30d"]) == 1
+    assert "before" in capsys.readouterr().out
+
+
+def test_changes_uses_a_baseline_from_the_newest_snapshot_scope(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sg, "backup_root", lambda: tmp_path)
+    for stamp, scope, files in (
+        ("20300101T000000Z", sg.PERSONAL_SCOPE, {"goals.md": "a"}),
+        ("20300107T000000Z", sg.COMBINED_SCOPE, {"goals.md": "b", "extra.md": "c", "work/note.md": "d"}),
+        ("20300108T000000Z", sg.PERSONAL_SCOPE, {"goals.md": "a"}),
+    ):
+        parent = tmp_path / scope if scope == sg.PERSONAL_SCOPE else tmp_path
+        snapshot = parent / stamp
+        snapshot.mkdir(parents=True)
+        (snapshot / "manifest.json").write_text(json.dumps({
+            "scope": scope,
+            "files": {path: {"sha256": letter * 64} for path, letter in files.items()},
+        }), encoding="utf-8")
+    assert sg.main(["changes"]) == 0
+    assert capsys.readouterr().out.strip() == "No Personal State File changes between the snapshots."
+
+
 def test_restore_with_no_snapshot_fails(env, tmp_path):
     assert sg.restore(tmp_path / "d")[0] == 1
 
@@ -1620,7 +1657,7 @@ class TestB4FinalCoverage:
             sg._manifest_member(snap, "linked.md")
 
     def test_decrypt_helpers_and_drill_cover_age_failures(self, env, monkeypatch):
-        source = env / "sample.md.age"
+        source = env / "finance.md.age"
         source.write_bytes(b"ciphertext")
         foundation = type("Foundation", (), {})
         foundation.get_private_key = staticmethod(lambda: "key")
@@ -1637,7 +1674,7 @@ class TestB4FinalCoverage:
         assert sg._decrypt_ok(source) == (False, "no frontmatter")
         sg.snapshot(env)
         monkeypatch.setattr(sg, "_decrypt_ok", lambda *_a: (False, "synthetic"))
-        assert "sample.md.age" in sg.verify(decrypt=True)[1]
+        assert "finance.md.age" in sg.verify(decrypt=True)[1]
         assert "synthetic" in sg.drill(env, decrypt=True)[1]
 
     def test_main_parses_explicit_max_age(self, monkeypatch):

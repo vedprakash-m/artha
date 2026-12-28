@@ -80,6 +80,9 @@ from catchup_core.session_lock import (  # noqa: E402
 from lib.bounded_process import (
     BoundedProcessCleanupError, run_bounded,
 )
+from lib.capability_scope import (
+    connector_registration_error,
+)
 from lib.local_paths import _pipeline_plan_revision, local_dir_path, pipeline_checkpoint_path
 from lib import pipeline_exit
 from lib.cli_base import StrictArgumentParser
@@ -147,6 +150,16 @@ def _validate_connector_record(record: Any) -> Any:
 from lib.local_paths import CONNECTORS_REGISTRY as _CONNECTORS_YAML
 _HEALTH_CHECK_MD = _REPO_ROOT / "state" / "health-check.md"
 _CONNECTOR_PKG = "connectors"
+_ALLOWED_MODULES = frozenset({
+    "connectors.google_email", "connectors.msgraph_email", "connectors.imap_email",
+    "connectors.google_calendar", "connectors.msgraph_calendar", "connectors.caldav_calendar",
+    "connectors.canvas_lms", "connectors.onenote", "connectors.workiq_bridge",
+    "connectors.ado_workitems", "connectors.outlookctl_bridge", "connectors.outlookctl_mail",
+    "connectors.whatsapp_local", "connectors.imessage_local", "connectors.homeassistant",
+    "connectors.slack", "connectors.todoist", "connectors.apple_reminders",
+    "connectors.plaid_connector", "connectors.rss_feed", "connectors.api_discovery",
+    "connectors.reddit",
+})
 _ALLOW_IN_MEMORY_POLICY: bool | None = False
 _CHECKPOINT_JSON = pipeline_checkpoint_path()
 _INITIAL_CHECKPOINT_JSON = globals().get("_INITIAL_CHECKPOINT_JSON", _CHECKPOINT_JSON)
@@ -387,42 +400,6 @@ _STALE_CRIT_SECS  = 72 * 3600   # >72 h → critical
 # Security allowlist — only these module paths may ever be loaded dynamically.
 # YAML cannot override this; it is a hard-coded security boundary.
 # To add a connector: register it here AND in connectors.yaml via PR.
-_ALLOWED_MODULES: frozenset[str] = frozenset({
-    "connectors.google_email",
-    "connectors.msgraph_email",
-    "connectors.imap_email",
-    "connectors.google_calendar",
-    "connectors.msgraph_calendar",
-    "connectors.caldav_calendar",
-    "connectors.canvas_lms",
-    "connectors.onenote",
-    # Work domain connectors (opt-in — Wave 1)
-    "connectors.workiq_bridge",
-    "connectors.ado_workitems",
-    # Work domain connectors (opt-in — Wave 2)
-    "connectors.outlookctl_bridge",
-    "connectors.outlookctl_mail",
-    # Messaging connectors (local DB — opt-in)
-    "connectors.whatsapp_local",
-    "connectors.imessage_local",
-    # IoT connector (LAN-only, opt-in — ARTHA-IOT Wave 1)
-    "connectors.homeassistant",
-    # Messaging connectors (cloud API — opt-in — CONNECT Phase 1)
-    "connectors.slack",
-    # Task manager connectors (opt-in — CONNECT Phase 3)
-    "connectors.todoist",
-    "connectors.apple_reminders",
-    # Financial connectors (opt-in — CONNECT Phase 5)
-    "connectors.plaid_connector",
-    # Feed connectors (stdlib-only, no auth — PR-3 AI Radar)
-    "connectors.rss_feed",
-    # API discovery connector (stdlib-only, no auth — PR-3 AI Radar)
-    "connectors.api_discovery",
-    # Reddit connector
-    "connectors.reddit",
-})
-
-
 def _derive_handler_map(config: dict[str, Any]) -> dict[str, str]:
     """Build connector handler map from connectors.yaml, validated against allowlist.
 
@@ -440,7 +417,8 @@ def _derive_handler_map(config: dict[str, Any]) -> dict[str, str]:
             )
             return {}
         result: dict[str, str] = {}
-        for name, cfg in raw.items():
+        for cfg in _normalize_connectors(config):
+            name = cfg["name"]
             if not isinstance(cfg, dict):
                 continue
             if not cfg.get("enabled", True):
@@ -458,7 +436,7 @@ def _derive_handler_map(config: dict[str, Any]) -> dict[str, str]:
                     module = f"connectors.{stem}"
                 else:
                     module = f"connectors.{name}"
-            if module not in _ALLOWED_MODULES:
+            if module not in _ALLOWED_MODULES or connector_registration_error(name, module):
                 print(
                     f"[SECURITY] module {module!r} not in allowlist, skipping {name!r}",
                     file=sys.stderr,
@@ -518,9 +496,11 @@ def load_connectors_config(*, allow_unknown: bool = False) -> dict[str, Any]:
         )
         sys.exit(2)
     try:
+        from lib.action_policy import load_action_policy_yaml
+
         with open(_CONNECTORS_YAML, encoding="utf-8") as fh:
-            cfg = yaml.safe_load(fh)
-    except yaml.YAMLError as exc:
+            cfg = load_action_policy_yaml(fh.read())
+    except (yaml.YAMLError, ValueError) as exc:
         print(f"ERROR: failed to parse connectors.yaml: {exc}", file=sys.stderr)
         sys.exit(2)
     cfg = cfg or {}
@@ -538,13 +518,30 @@ def _normalize_connectors(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     """
     raw = cfg.get("connectors", {})
     if isinstance(raw, list):
-        return raw  # already list format
-    # Dict format: inject 'name' key from the dict key
-    return [
-        {"name": name, **conf}
-        for name, conf in raw.items()
-        if isinstance(conf, dict)
-    ]
+        rows = [row for row in raw if isinstance(row, dict)]
+    elif isinstance(raw, dict):
+        rows = []
+        for name, conf in raw.items():
+            if isinstance(conf, dict):
+                if conf.get("name", name) != name:
+                    print(f"REFUSED: Connector {name!r} has a conflicting name.", file=sys.stderr)
+                    continue
+                rows.append({**conf, "name": name})
+    else:
+        return []
+    names: dict[str, int] = {}
+    for row in rows:
+        name = row.get("name")
+        if isinstance(name, str):
+            names[name.casefold()] = names.get(name.casefold(), 0) + 1
+    selected = []
+    for row in rows:
+        name = row.get("name")
+        if isinstance(name, str) and names[name.casefold()] > 1:
+            print(f"REFUSED: duplicate Connector {name!r}.", file=sys.stderr)
+        elif isinstance(name, str):
+            selected.append(row)
+    return selected
 
 
 def _current_connector_binding(
@@ -644,7 +641,7 @@ def _enabled_connectors(
                     f"platform {current_platform} not in run_on: {run_on}",
                     file=sys.stderr,
                 )
-                if write_platform_sentinels:
+                if write_platform_sentinels and not connector_registration_error(conn["name"], handler_path):
                     _write_platform_skip_sentinel(conn["name"], current_platform, run_on)
                 continue
         result.append(conn)
@@ -697,11 +694,11 @@ def _load_handler(handler_path: str) -> Any:
 
     # DEBT-PLUG-001: Hard allowlist enforcement — no filesystem plugin scan.
     # _ALLOWED_MODULES is a genuine security boundary; YAML cannot override it.
-    # To add a connector: register it in _ALLOWED_MODULES + connectors.yaml via PR.
+    # The import allowlist derives from the reviewed Connector bindings.
     if module_name not in _ALLOWED_MODULES:
         raise ImportError(
             f"Handler '{module_name}' is not in the connector allowlist. "
-            f"To add a connector, register it in _ALLOWED_MODULES and connectors.yaml. "
+            f"Register the Connector binding in lib/capability_scope.py and config/connectors.yaml. "
             f"Allowed: {sorted(_ALLOWED_MODULES)}."
         )
     try:
@@ -5342,6 +5339,9 @@ def _validate_health_worker_request(
     )
     if decision.status != "available":
         raise PermissionError("health worker connector policy is unavailable")
+    for binding in (handler_path, health_cfg.get("handler"), fetch_cfg.get("handler")):
+        if registration_error := connector_registration_error(name, binding):
+            raise PermissionError(registration_error)
     if _google_health_selection(conn, handler_identity):
         _google_health_binding(conn, handler_identity)
     return conn, handler_identity, selected_surface

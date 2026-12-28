@@ -14,8 +14,7 @@ Token stored in: verified OS credential records (separate personal and Work serv
 Client ID stored: System credential store (service: msgraph-client-id, account: artha)
 
 Scopes requested:
-  Tasks.ReadWrite          — create / read / update / delete To Do tasks
-  Tasks.ReadWrite.Shared   — access shared task lists
+  Tasks.ReadWrite          — approved reminders on the owner's own To Do list
   Mail.Read                — read Outlook email (msgraph_fetch.py, T-1B.1.1)
   User.Read                — basic profile for /me endpoint
   offline_access           — refresh token (added automatically by MSAL, do not list explicitly)
@@ -68,7 +67,6 @@ _CLIENT_CREDS_FILE = os.path.join(TOKEN_DIR, "msgraph-client-creds.json")
 _AUTHORITY   = "https://login.microsoftonline.com/consumers"
 _SCOPES      = [
     "Tasks.ReadWrite",
-    "Tasks.ReadWrite.Shared",
     "Mail.Read",
     "Calendars.Read",       # required for msgraph_calendar_fetch.py
     "User.Read",

@@ -95,16 +95,21 @@ def test_vault_cat(monkeypatch, reader, capsys):
 
 
 def test_single_file_restore(tmp_path, monkeypatch, reader, capsys):
+    from tests._fixtures import write_test_state_registry
+
+    state = tmp_path / "state"
+    state.mkdir()
+    write_test_state_registry(tmp_path, f"state/{ORDINARY}.md.age")
     monkeypatch.setattr(state_restore, "ROOT", tmp_path)
-    monkeypatch.setattr(state_restore, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(state_restore, "STATE_DIR", state)
     monkeypatch.setattr(state_restore, "require_owner_terminal", lambda _: True)
     snapshot_backend = _FakeSnapshotVault()
     monkeypatch.setattr(state_restore, "read_snapshot",
                         lambda _path, snapshot: snapshot_backend.read_artifact(snapshot))
     monkeypatch.setattr(state_restore, "get_age_vault", lambda **kwargs: reader)
     reader.revision_for.return_value = False, None
-    ordinary = tmp_path / f"{ORDINARY}.md.age"
-    archive = tmp_path / f"{ARCHIVE}.md.age"
+    ordinary = state / f"{ORDINARY}.md.age"
+    archive = state / f"{ARCHIVE}.md.age"
     previous = ordinary.with_name(f"{ordinary.name}.v1")
     archive_previous = archive.with_name(f"{archive.name}.v1")
     for path in (previous, archive_previous):

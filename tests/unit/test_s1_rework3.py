@@ -162,6 +162,8 @@ def _normalize_comparison(text, root):
     Path(__file__).with_name("s1_base_outputs.json").read_text(encoding="utf-8")
 ).items())
 def test_passive_output_matches_base(fixture_root, s1_run, tmp_path, name, case):
+    from tests._fixtures import write_test_state_registry
+
     root = tmp_path / "comparison"
     shutil.copytree(fixture_root, root)
     (root / "state" / "goals.md").write_text(
@@ -171,6 +173,8 @@ def test_passive_output_matches_base(fixture_root, s1_run, tmp_path, name, case)
         (root / "config" / "state_registry.yaml").write_text(
             'state_files:\n  - path: "state/goals.md"\n', encoding="utf-8"
         )
+    if name == "vault":
+        write_test_state_registry(root, "state/finance.md.age")
     (root / "synthetic.jsonl").write_text("{}\n")
     args = list(case["args"])
     if name == "local":

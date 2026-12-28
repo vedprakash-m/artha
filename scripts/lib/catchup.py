@@ -861,7 +861,11 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
         with checkpoint._checkpoint_fence(checkpoint._pipeline_path(None)), publication_fence(
             _root() / "state" / ".handoff.json"
         ):
+            from lib.connector_coverage import CoverageStore
+
             run = checkpoint.require_current(run_id)
+            draft = re.sub(r"(?im)^[ \t]*(?:[🔒🛡️ ]+)?(?:\*\*)?"
+                           r"(?:PII(?: Guard)?|Privacy footer)(?:\*\*)?[ \t]*:[^\n]*(?:\n|$)", "", draft)
             text = planning_signals.finish_text(run, draft, _root())
             archive = run.get("archive")
             if archive:
@@ -869,6 +873,9 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
                 if not briefing_archive.matches(archived, run_id, archive.get("sha")):
                     archive = None
             if not archive:
+                if "rss_loss_shown" not in run:
+                    notices = CoverageStore().rss_loss_notices()
+                    run = checkpoint.update_run(run_id, lambda current: current.update(rss_loss_shown=notices))
                 if "personal_archive_line" not in run:
                     from lib.connector_coverage import check_personal_archive
                     archive_line = check_personal_archive(_root(), _local())
@@ -876,8 +883,44 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
                         run_id, lambda current: current.update(personal_archive_line=archive_line),
                     )
                 archive_line = run["personal_archive_line"]
+                footer = "\n\nPII: Final Briefing passed the document scan.\n"
+                base = text.rstrip("\n")
+                for key, notice in run["rss_loss_shown"].items():
+                    before, marker, last_line = base.rpartition("\nCoverage: ")
+                    if not marker:
+                        break
+                    last_line = last_line.replace(
+                        "all required sources checked", "source checks completed with RSS gaps", 1,
+                    )
+                    candidate = before + marker + last_line.rstrip(".") + "; " + notice + "."
+                    try:
+                        planning_signals.check_final_text(candidate + footer)
+                    except ValueError:
+                        # A generic note does not acknowledge the withheld feed detail.
+                        neutral = "; RSS loss details withheld."
+                        candidate = before + marker + last_line.rstrip(".") + neutral
+                        if not base.endswith(neutral):
+                            try:
+                                planning_signals.check_final_text(candidate + footer)
+                            except ValueError:
+                                pass
+                            else:
+                                base = candidate
+                    else:
+                        base = candidate
                 if archive_line:
-                    text = text.rstrip("\n") + f"\n\nPersonal archive: {archive_line}\n"
+                    candidate = base + f"\n\nPersonal archive: {archive_line}"
+                    try:
+                        planning_signals.check_final_text(candidate + footer)
+                    except ValueError:
+                        candidate = base + "\n\nPersonal archive: archive check details withheld."
+                        try:
+                            planning_signals.check_final_text(candidate + footer)
+                        except ValueError:
+                            candidate = base
+                    base = candidate
+                text = base + footer
+                planning_signals.check_final_text(text)
                 archive = briefing_archive.archive(run, text)
                 checkpoint.update_run(run_id, lambda current: current.update(archive=archive))
                 run["archive"] = archive
@@ -922,6 +965,10 @@ def finish(*, run_id: str, briefing: str) -> dict[str, Any]:
             text = briefing_archive.entry_text(_root() / archive["path"], run_id, archive.get("sha"))
             if text is None:
                 return {"outcome": "refused", "reason": "Catch-up archive proof is unavailable"}
+            CoverageStore().acknowledge_rss_loss({
+                key: notice for key, notice in run.get("rss_loss_shown", {}).items()
+                if any(line.startswith("Coverage: ") and f"; {notice}" in line for line in text.splitlines())
+            })
             acceptance_warning = handoff.seal_final(run)
             if handoff.pending_owner() is not None:
                 raise RuntimeError("Catch-up handoff was not sealed")

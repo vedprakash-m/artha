@@ -10,6 +10,7 @@
    another computer. Never remove the file, bypass it, or run a copy without the check; only the owner decides.
 5. Run the applicable quality gates, generated-register checks and privacy scan. Record actual results and remaining gaps.
    CI checks capability-register drift with `python tools/gen_capability_register.py --check`; run it locally before a push.
+   Before finalizing a change, run `python tools/check_spec_drift.py`; if the private canonical specs are in another checkout, pass `--spec-dir PATH` to check them against this checkout.
 6. Light mode is the only operating mode: `cutover` stays `false` and there is no release, signature, renewal or
    authority-host step. Keep unreviewed action types disabled until their evidence exists, and do not replace missing
    outcomes with test counts or inferred capability success. Follow the standing Git delivery instructions once checks pass.

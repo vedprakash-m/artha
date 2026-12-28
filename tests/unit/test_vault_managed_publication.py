@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
-from tests._fixtures import wait_for
+from tests._fixtures import wait_for, write_test_state_registry
 from pathlib import Path
 
 import pytest
@@ -110,9 +110,7 @@ def _workspace(tmp_path, monkeypatch):
     (config / "light_mode.yaml").write_text(
         "cutover: false\ntargets:\n  - state/goals.md\n", encoding="utf-8"
     )
-    (config / "state_registry.yaml").write_text(
-        "paths:\n  - path: state/goals.md\n", encoding="utf-8"
-    )
+    write_test_state_registry(root, "state/goals.md", "state/goals.md.age", "state/second.md.age", "state/new.md.age")
     local = tmp_path / "local"
     monkeypatch.setenv("ARTHA_LOCAL_DIR", str(local))
     monkeypatch.setattr(handoff, "host_id", lambda: "synthetic-host-a")
