@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import ctypes
 import hashlib
+import io
 import json
 import os
 import re
@@ -129,6 +130,7 @@ class Preview:
     columns: str | None = None
     folder: str | list[str] | None = None
     many: bool = False
+    header: bool = False
 
 
 def _date(value):
@@ -149,7 +151,7 @@ def _status(value):
 
 
 def _access(value):
-    return (value in _ACCESS or bool(_ID.fullmatch(value.removeprefix("via "))) and value.startswith("via ")
+    return (value in _ACCESS or value.startswith("via ") and bool(_ID.fullmatch(value[4:]))
             or value.startswith("until ") and _date(value[6:]) is not None)
 
 
@@ -177,38 +179,32 @@ def _section(line):
     return match.group(1) if match else None
 
 
-def _valid(section, cells):
+def _row_error(section, cells):
+    if len(cells) != len(_HEADERS[section]):
+        return "unreadable row"
+    if not _id(cells[0]):
+        return "unreadable ID"
     if section == "Items":
-        id_, kind, title, by, topic, status = cells
-        return _id(id_) and kind in _KINDS and bool(title) and _status(status)
-    if section == "Copies":
-        id_, form, place, got, access, checked = cells
-        return (_id(id_) and bool(form) and bool(place) and _got(got) and _access(access)
-                and (checked == "-" or _date(checked) is not None))
-    id_, number, name, contains, where = cells
-    return _id(id_) and bool(re.fullmatch(r"[1-9]\d*", number)) and bool(name)
-
-
-def _row_errors(section, cells):
-    if section == "Items":
-        if not _id(cells[0]):
-            return "unreadable ID"
         if cells[1] not in _KINDS:
             return "unknown kind"
+        if not cells[2]:
+            return "unreadable row"
         if not _status(cells[5]):
             return "unknown status"
     elif section == "Copies":
-        if not _id(cells[0]):
-            return "unreadable ID"
         if not cells[1]:
             return "missing form"
+        if not cells[2]:
+            return "unreadable row"
         if not _got(cells[3]):
             return "unknown got"
         if not _access(cells[4]):
             return "unknown access"
-    elif not _id(cells[0]):
-        return "unreadable ID"
-    return "unreadable row"
+        if cells[5] != "-" and _date(cells[5]) is None:
+            return "unreadable row"
+    elif not re.fullmatch(r"[1-9]\d*", cells[1]) or not cells[2]:
+        return "unreadable row"
+    return None
 
 
 def parse_library(text):
@@ -251,8 +247,7 @@ def parse_library(text):
         if all(re.fullmatch(r":?-+:?", cell) for cell in cells):
             continue
         result.tables[section].append((index + 1, tuple(cells), raw))
-        if len(cells) != len(_HEADERS[section]) or not _valid(section, cells):
-            reason = _row_errors(section, cells) if len(cells) == len(_HEADERS[section]) else "unreadable row"
+        if reason := _row_error(section, cells):
             result.errors.append((index + 1, f"unreadable {section} row: {reason}"))
             continue
         row = (Item if section == "Items" else Copy if section == "Copies" else Module)(
@@ -327,14 +322,15 @@ def _issues(parsed, roadmap_uses=()):
             errors.extend(f"missing library link {id_}" for id_ in re.findall(r"\bLIB-\d+\b", value) if id_ not in ids)
         elif isinstance(value, (list, tuple, set)):
             pending.extend(reversed(list(value)))
-    if len(parsed.raw.encode()) > WARN_BYTES:
-        errors.append("library passes 2 MiB")
     return errors
 
 
 def check_library(text, roadmap_uses=()):
     """Report row, ID and link problems without showing row text."""
-    return _issues(parse_library(text), roadmap_uses)
+    errors = _issues(parse_library(text), roadmap_uses)
+    if len(text.encode()) > WARN_BYTES:
+        errors.append("library passes 2 MiB")
+    return errors
 
 
 def check_library_change(old, new) -> list[str]:
@@ -342,7 +338,20 @@ def check_library_change(old, new) -> list[str]:
     before, after = parse_library(old), parse_library(new)
     errors = []
     old_tables, new_tables = before.tables, after.tables
+    def heading_block(text, section):
+        lines = text.splitlines()
+        starts = [i for i, line in enumerate(lines) if _section(line) == section]
+        if not starts:
+            return ""
+        return "\n".join("\n".join(lines[start:next((i for i in range(start + 1, len(lines))
+                         if _section(lines[i]) is not None or re.match(r"^\s*#(?:\s|$)", lines[i])), len(lines))])
+                         for start in starts)
     for section in _HEADERS:
+        damaged = any(reason.startswith(("unreadable " + section + " header", "duplicate " + section + " section"))
+                      for _, reason in after.errors)
+        if damaged and (heading_block(old, section) != heading_block(new, section) or section not in before.sections):
+            errors.extend(reason for _, reason in after.errors if
+                          reason.startswith(("unreadable " + section + " header", "duplicate " + section + " section")))
         old_rows = getattr(before, section.lower())
         new_rows = getattr(after, section.lower())
         old_keys = {_identity(section, row) for row in old_rows}
@@ -397,11 +406,34 @@ def check_library_change(old, new) -> list[str]:
             if old_index is not None:
                 matched.add(old_index)
             for column, cell in enumerate(cells):
-                if (column >= len(prior) or cell != prior[column]) and not _safe(cell):
+                if (column >= len(prior) or cell != prior[column]) and not (
+                        not (_EMAIL.search(cell) or _PATH.search(cell)) if section == "Items" and column == 2 else _safe(cell)):
                     errors.append(f"line {line}: privacy: sensitive value in {section.lower()} cell")
     old_errors = _faults(before)
+    old_items = {row.id: row for row in before.items}
+    seen = defaultdict(list)
+    for row in after.items:
+        seen[row.kind, _norm(row.title), _norm(row.by)].append(row)
+    for key, rows in seen.items():
+        if len(rows) < 2:
+            continue
+        old_count = sum((row.kind, _norm(row.title), _norm(row.by)) == key for row in before.items)
+        changed = [row for row in rows if row.id not in old_items or
+                   (old_items[row.id].kind, _norm(old_items[row.id].title), _norm(old_items[row.id].by)) != key]
+        if old_count < 2 or changed:
+            row = changed[0] if changed else rows[1]
+            other = next(other for other in rows if other.id != row.id)
+            errors.append(f"same kind, title and author as {other.id}")
     for error in _issues(after):
         key = re.sub(r"^line \d+: ", "", error)
+        if "unreadable" in key:
+            match = re.match(r"line (\d+):", error)
+            if match:
+                line = int(match.group(1))
+                raw = new.splitlines()[line - 1]
+                if raw in old.splitlines() and any(reason.startswith("unreadable ") and " header" in reason
+                                                   for _, reason in before.errors):
+                    continue
         if old_errors[key]:
             old_errors[key] -= 1
         else:
@@ -416,17 +448,21 @@ def _word_list(value):
     words = re.findall(r"[^\W_]+", value, re.UNICODE)
     return [word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word for word in words]
 
+def _search_words(value):
+    split = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", value)
+    return _words(value) | _words(split)
+
 
 def _words(value):
     return set(_word_list(value))
 
 
 def _rank(value, words):
-    hits = _words(value) & words
-    return len(hits)
+    tokens = _search_words(value)
+    return len(tokens & words)
 
 
-def _usable_copy(row, parsed, today, seen):
+def _usable_copy(row, parsed, today, seen, copies=None):
     if row.item in seen:
         return False
     if row.access == "open":
@@ -435,18 +471,10 @@ def _usable_copy(row, parsed, today, seen):
         return (end := _date(row.access[6:])) is not None and end >= today
     if row.access.startswith("via "):
         target = row.access[4:]
-        return any(_usable_copy(copy, parsed, today, seen | {row.item})
-                   for copy in parsed.copies if copy.item == target)
+        copies = copies if copies is not None else _copy_index(parsed)[1]
+        return any(_usable_copy(copy, parsed, today, seen | {row.item}, copies)
+                   for copy in copies.get(target, []))
     return False
-
-
-def usable(item_id, library, today):
-    """Return the available copies of an item, following portal access."""
-    parsed = parse_library(library) if isinstance(library, str) else library
-    item = next((row for row in parsed.items if row.id == item_id), None)
-    if item is None or item.status.startswith("same as "):
-        return []
-    return [row for row in parsed.copies if row.item == item_id and _usable_copy(row, parsed, today, set())]
 
 
 def _end_copy(row, parsed, seen, today):
@@ -476,15 +504,17 @@ def _ends(rows, parsed, seen, today):
 def access_end(item_id, library, today):
     """The last access date only when no copy stays open indefinitely."""
     parsed = parse_library(library) if isinstance(library, str) else library
-    return _ends([row for row in parsed.copies if row.item == item_id], parsed, set(), today)
+    canonical, copies = _copy_index(parsed)
+    return _ends(copies.get(canonical.get(item_id) or item_id, []), parsed, set(), today)
 
 
 def find(text, query="", page=1):
     parsed = parse_library(text)
-    if not parsed.items and not parsed.modules and not any(parsed.tables.values()):
+    if not parsed.items and not parsed.modules and not any(parsed.tables.values()) and not parsed.errors:
         return Search(output="no items in the library (this does not mean you own nothing)")
-    words = _words(query)
     courses = {item.id: item for item in parsed.items}
+    exact = query.strip() if _id(query.strip()) else None
+    words = set() if exact else _words(query)
     title_ids = {row.id for row in parsed.items if words and _rank(row.title, words) == len(words)}
     def item_key(row):
         hits = _rank(" ".join((row.title, row.by, row.topic)), words)
@@ -496,8 +526,9 @@ def find(text, query="", page=1):
             return int(row.course[4:]), int(row.no)
         group = 0 if hits == len(words) else 1 if row.course in title_ids else 2
         return group, -hits, max(0, len(_word_list(row.module)) - len(words)), int(row.course[4:]), int(row.no)
-    items = sorted((row for row in parsed.items if not words or item_key(row)[0] < 0), key=item_key)
-    modules = sorted((row for row in parsed.modules if not words or row.course in title_ids or module_key(row)[1] < 0), key=module_key)
+    items = sorted((row for row in parsed.items if (row.id == exact if exact else not words or item_key(row)[0] < 0)), key=item_key)
+    modules = sorted((row for row in parsed.modules if (row.course == exact if exact else
+                      not words or row.course in title_ids or module_key(row)[1] < 0)), key=module_key)
     full_items = [row for row in items if not words or item_key(row)[0] == -len(words)]
     full_modules = [row for row in modules if not words or module_key(row)[0] < 2]
     partial = not (full_items or full_modules) and bool(items or modules)
@@ -513,14 +544,15 @@ def find(text, query="", page=1):
     if partial:
         output.append("matches only in part")
     output.append(f"items total: {len(full_items)}; modules total: {len(full_modules)}")
-    copies_by_id = defaultdict(list)
-    for copy in parsed.copies:
-        copies_by_id[copy.item].append(copy)
+    canonical, copies_by_id = _copy_index(parsed)
+    def copies_for(id_):
+        return copies_by_id.get(canonical.get(id_) or id_, [])
     def copy_text(copy):
         access = copy.access
         if access.startswith("via ") and (end := _end_copy(copy, parsed, set(), date.min)) is not None:
             access += f"; access ends on {end}"
-        return f"access: {access} | last confirmed {copy.checked if copy.checked != '-' else 'unknown'}"
+        checked = _confirmed(copy, parsed, set())
+        return f"access: {access} | last confirmed {checked if checked else 'unknown'}"
     def state(copies):
         labels = {"bought": "owned (bought)", "gift": "gift", "borrowed": "on loan",
                   "subscription": "subscription", "sample": "sample", "unknown": "ownership not confirmed"}
@@ -529,14 +561,18 @@ def find(text, query="", page=1):
         return "; ".join(copy_text(copy) for copy in copies) if copies else "access: unknown | last confirmed unknown"
     for row in full_items[(page - 1) * 20:page * 20] + full_modules[(page - 1) * 20:page * 20]:
         if isinstance(row, Item):
-            copies = copies_by_id[row.id]
+            copies = copies_for(row.id)
             details = "; ".join(f"{copy.form} | {copy.place} | {copy_text(copy)}" for copy in copies)
             output.append(f"{row.id} | {row.kind} | {row.title} | {row.by} | {row.status} | {state(copies)} | "
                           f"{details if copies else access(copies)}")
         else:
             course = courses.get(row.course)
             output.append(f"{row.course}/{row.no} | {course.title if course else row.course} | {row.module} | {row.contains} | "
-                          f"{row.where} | {access(copies_by_id[row.course])}")
+                          f"{row.where} | {access(copies_for(row.course))}")
+    if exact:
+        output.extend(row.raw for row in (*parsed.items, *parsed.copies)
+                      if (row.id if isinstance(row, Item) else row.item) == exact)
+        output.append(f"if access changes, set Checked to {date.today()}")
     if parsed.errors:
         output.append("total incomplete")
         output.extend(f"line {line}: {reason}" for line, reason in parsed.errors)
@@ -580,49 +616,58 @@ def _canonicals(items):
 def count(text, *, year=None, since=None, learning=None):
     parsed = parse_library(text)
     items = {row.id: row for row in parsed.items}
-    canonical = _canonicals(items)
+    canonical, copies = _copy_index(parsed)
     finished = {}
     if learning is None:
         path = _target().with_name("learning.md")
         learning = path.read_bytes().decode("utf-8") if path.is_file() else ""
     from lib.learning_records import parse_results
-    for row in parse_results(learning)[0]:
+    results, result_errors = parse_results(learning)
+    for row in results:
         if row.word == "finished" and (id_ := _finish_id(row.subject, items)):
             id_ = canonical.get(id_)
             if id_ is None:
                 continue
             finished.setdefault(id_, []).append(row.date)
     eligible = {row.id for row in parsed.items if not row.status.startswith("same as ") and row.kind != "portal"}
-    copies = defaultdict(list)
-    for copy in parsed.copies:
-        id_ = canonical.get(copy.item)
-        if id_ in eligible:
-            copies[id_].append(copy)
-    owned = [row for row in parsed.items if row.id in eligible and
-             (not copies[row.id] or any(not copy.got.startswith("borrowed") for copy in copies[row.id]))]
+    def got_group(row):
+        values = {copy.got.split(" ", 1)[0] for copy in copies[row.id]}
+        return next((value for value in ("bought", "gift", "subscription", "borrowed", "sample")
+                     if value in values), "not confirmed")
+    owned = [row for row in parsed.items if row.id in eligible and got_group(row) in {"bought", "gift"}]
     purchases = {id_ for id_ in eligible if any(copy.got.startswith("bought") for copy in copies[id_])}
-    no_finish = [row for row in owned if row.id not in finished and row.status != "read before"]
+    no_finish = [row for row in parsed.items if row.id in eligible and got_group(row) not in {"borrowed", "sample"}
+                 and row.id not in finished and row.status != "read before"]
     cutoff = date.fromisoformat(since) if isinstance(since, str) else since
-    in_period = sum(any((year is None and cutoff is None) or
-                        (day is not None and (year is None or day.year == year) and (cutoff is None or day > cutoff))
-                        for day in finished.get(row.id, [])) for row in parsed.items if row.id in eligible and row.kind == "book")
-    if year is None and cutoff is None:
-        in_period += sum(row.status == "read before" and row.id not in finished and row.kind == "book"
-                         for row in parsed.items if row.id in eligible)
-    courses_finished = sum(any((year is None and cutoff is None) or
-                               (day is not None and (year is None or day.year == year) and (cutoff is None or day > cutoff))
-                               for day in finished.get(row.id, [])) for row in parsed.items if row.id in eligible and row.kind == "course")
+    def is_finished(row):
+        if any((year is None and cutoff is None) or (day is not None and (year is None or day.year == year)
+               and (cutoff is None or day > cutoff)) for day in finished.get(row.id, [])):
+            return True
+        return row.status == "read before" and year is None and cutoff is None
+    in_period = sum(is_finished(row) for row in parsed.items if row.id in eligible and row.kind == "book")
+    courses_finished = sum(is_finished(row) for row in parsed.items if row.id in eligible and row.kind == "course")
     result = Counts(len(owned), len(purchases & {row.id for row in owned}), len(no_finish), in_period)
     output = [f"owned: {result.owned}", f"bought: {result.bought}", f"no finish recorded: {result.unfinished}",
               f"finished: {result.finished}", f"courses finished: {courses_finished}"]
     for got in ("borrowed", "gift", "subscription", "sample"):
         output.append(f"{got}: {len({id_ for id_ in eligible if any(copy.got.startswith(got) for copy in copies[id_])})}")
-    output.append(f"read before: {sum(row.status == 'read before' for row in owned)}")
-    if not owned:
+    output.append(f"read before: {sum(row.status == 'read before' for row in parsed.items if row.id in eligible)}")
+    if not parsed.items and not parsed.errors:
         output.insert(0, "no items in the library")
-    if parsed.errors:
+    for kind, label in (("book", "books"), ("course", "courses")):
+        selected = [row for row in parsed.items if row.id in eligible and row.kind == kind]
+        groups = [f"{label} owned: {sum(row in owned for row in selected)}",
+                  f"{label} gift: {sum(any(copy.got.startswith('gift') for copy in copies[row.id]) for row in selected)}"]
+        for group in ("subscription", "borrowed", "sample", "not confirmed"):
+            groups.append(f"{label} {group}: {sum(got_group(row) == group for row in selected)}")
+        groups.append(f"{label} bought, no finish recorded: {sum(row.id in purchases and row in no_finish for row in selected)}")
+        groups.append(f"{label} finished: {sum(is_finished(row) for row in selected)}")
+        groups.append(f"{label} no finish recorded: {sum(row in no_finish for row in selected)}")
+        output.append("; ".join(groups))
+    if parsed.errors or result_errors:
         output.append("total incomplete")
         output.extend(f"line {line}: {reason}" for line, reason in parsed.errors)
+        output.extend(f"result line {line}: {reason}" for line, reason in result_errors)
     result.output = "\n".join(output)
     return result
 
@@ -643,6 +688,14 @@ def _local():
 def _read():
     path = _target()
     return path.read_bytes().decode("utf-8") if path.is_file() else ""
+
+
+def _template():
+    path = Path(__file__).resolve().parents[2] / "templates/state/learning_library.md"
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("Learning library template is missing.") from exc
 
 
 def _private():
@@ -666,6 +719,105 @@ def _safe(value):
     return not (_EMAIL.search(value) or _PATH.search(value) or _PRICE.search(value))
 
 
+def item_index(text) -> dict:
+    """Index known items by ID; an unreadable library is not an empty library."""
+    return {row.id: (row.kind, row.title, row.by) for row in parse_library(text).items}
+
+
+def _copy_index(parsed):
+    canonical = _canonicals({row.id: row for row in parsed.items})
+    copies = defaultdict(list)
+    for row in parsed.copies:
+        copies[canonical.get(row.item) or row.item].append(row)
+    return canonical, copies
+
+
+def _confirmed(copy, parsed, seen, today=None, copies=None):
+    if copy.item in seen:
+        return None
+    if copy.access.startswith("via "):
+        target = copy.access[4:]
+        copies = copies if copies is not None else _copy_index(parsed)[1]
+        days = [day for row in copies.get(target, []) if _usable_copy(row, parsed, today or date.today(), set(), copies)
+                and (day := _confirmed(row, parsed, seen | {copy.item}, today, copies)) is not None]
+        return max(days, default=None)
+    return _date(copy.checked)
+
+
+def step_resources(uses, text, today) -> list[tuple[str, bool]]:
+    """Explain each resource a step uses and whether any copy is usable."""
+    parsed = parse_library(text or "") if not isinstance(text, Library) else text
+    if isinstance(uses, str):
+        uses = [uses]
+    if isinstance(uses, dict):
+        uses = uses.values()
+    ids = dict.fromkeys(id_ for value in uses or () for id_ in re.findall(r"\bLIB-\d+\b", value))
+    canonical, by_item = _copy_index(parsed)
+    messages = []
+    for id_ in ids:
+        target = canonical.get(id_) or id_
+        copies = by_item.get(target, [])
+        if any(copy.form == "print" and copy.access == "unknown" for copy in copies):
+            messages.append(("", True))
+            continue
+        if any(_usable_copy(copy, parsed, today, set(), by_item) and
+               _confirmed(copy, parsed, set(), today, by_item) is not None for copy in copies):
+            messages.append(("", True))
+            continue
+        if any(_usable_copy(copy, parsed, today, set(), by_item) for copy in copies):
+            messages.append((f"access not confirmed: {id_}", True))
+            continue
+        access = next((copy.access for copy in copies if copy.access not in {"unknown", "open"}), "unknown")
+        seen = {target}
+        while access.startswith("via ") and access[4:] not in seen:
+            seen.add(access[4:])
+            portal = next((copy for copy in by_item.get(access[4:], []) if copy.access not in {"unknown", "open"}), None)
+            access = portal.access if portal else "unknown"
+        if access.startswith("via "):
+            access = "unknown"
+        elif access.startswith("until "):
+            access = "expired"
+        messages.append((f"no open copy recorded: {id_} ({access})" if access != "unknown"
+                         else f"access not confirmed: {id_}", access == "unknown"))
+    return messages
+
+
+def check_library_creation(root, *, in_run=False) -> str | None:
+    """Refuse replacement of a library known to handoff or to Learning."""
+    from handoff import verify
+    root = Path(root)
+    if (root / "state/learning_library.md").is_file():
+        return None
+    reason = "A library existed before and its file is missing here. Wait for OneDrive, or restore it from a backup. Nothing was created."
+    manifest = root / "state/.handoff.json"
+    if manifest.is_file():
+        try:
+            record = json.loads(manifest.read_bytes().decode("utf-8"))
+            if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+                return "handoff record is unreadable; nothing was written"
+            if record["files"].get("state/learning_library.md") is not None:
+                return reason
+        except (OSError, UnicodeError, ValueError):
+            return "handoff record is unreadable; nothing was written"
+    learning = root / "state/learning.md"
+    try:
+        if learning.is_file() and re.search(r"\bLIB-\d+\b", learning.read_bytes().decode("utf-8")):
+            return reason
+    except (OSError, UnicodeError):
+        return "Learning State File is unreadable; nothing was written"
+    verified = verify(root, record=False)
+    if verified.status != "verified":
+        if in_run and verified.pending_run:
+            return None
+        if verified.pending_run:
+            from checkpoint import current_run
+            current = current_run()
+            if current and current.get("run_id") == verified.pending_run:
+                return None
+        return f"{verified.message}; nothing was written"
+    return None
+
+
 def _save(proposed, old, token):
     from lib import state_writer
     path = _target()
@@ -678,42 +830,66 @@ def _save(proposed, old, token):
         return _outcome("unchanged", "nothing to save")
     from lib.learning_records import with_updated_date
     proposed = with_updated_date(proposed, date.today())
-    result = state_writer.write(path, proposed, domain="learning_library", source="learning_records",
-                                expected_token=token, snapshot=path.resolve().is_relative_to(Path(__file__).resolve().parents[2]),
-                                pii_check=False, **state_writer.managed_write_args("learning_records"))
+    if proposed == old:
+        return _outcome("unchanged", "nothing to save")
+    try:
+        result = state_writer.write(path, proposed, domain="learning_library", source="learning_records",
+                                    expected_token=token, snapshot=path.resolve().is_relative_to(Path(__file__).resolve().parents[2]),
+                                    pii_check=False, **state_writer.managed_write_args("learning_records"))
+    except OSError as exc:
+        return _outcome("uncertain", f"save could not be confirmed: {exc}; read the file before retrying")
     if result.uncertain:
         return _outcome("uncertain", "save could not be confirmed; read the file before retrying")
     if not result.success:
         return _outcome("refused", "; ".join(result.middleware_log[-2:]) or "library write refused")
+    if len(proposed.encode()) > WARN_BYTES:
+        print("warning: library passes 2 MiB")
     return _outcome("saved", "library updated")
 
 
-def _guarded(operation):
+def _guarded(operation, *, allow_absent=False):
+    import handoff
     from catchup_core.session_lock import SessionBusy, installation_fence, require_active_installation, session_lock
     from lib import state_writer
     path = _target()
+    before = outcome = None
     try:
         if _pending():
-            return _outcome("refused", "finish or restart `brief` first")
+            return _outcome("refused", handoff.open_run_message() or "finish or restart `brief` first")
         local = _local()
         require_active_installation(path, local)
         identity = hashlib.sha256(str(path.resolve()).encode()).hexdigest()
         with installation_fence(local), session_lock(local / "writer-locks" / f"learning-library-{identity}.lock"):
             if _pending():
-                return _outcome("refused", "finish or restart `brief` first")
+                return _outcome("refused", handoff.open_run_message() or "finish or restart `brief` first")
             if not path.is_file():
-                return _outcome("refused", "library State File is missing")
+                if not allow_absent:
+                    print("no items in the library")
+                    return 2
+                if path.resolve().is_relative_to(Path(__file__).resolve().parents[2] / "state"):
+                    reason = check_library_creation(path.parents[1])
+                    if reason:
+                        return _outcome("refused", reason)
+                outcome = operation("", state_writer.create_if_absent_token(path))
+                return outcome
             old, token = state_writer.read_versioned(path)
-            return operation(old, token)
+            before = old
+            outcome = operation(old, token)
+            return outcome
     except state_writer.StateWriteConflict as exc:
         reason = str(exc)
         if "Catch-up" in reason or "handoff" in reason.casefold():
-            reason = "finish or restart `brief` first"
-        return _outcome("refused", reason)
+            reason = handoff.open_run_message() or reason
+        if "State File created after" in reason or "explicit create token unavailable" in reason:
+            reason = "library changed; make a new preview"
+        return _outcome("refused", reason + "; nothing was written")
     except (ValueError, UnicodeError) as exc:
         return _outcome("refused", str(exc))
     except (SessionBusy, OSError) as exc:
-        return _outcome("uncertain", f"library write could not be confirmed: {exc}; read the file before retrying")
+        if outcome == 0 and path.is_file() and path.read_bytes().decode("utf-8") != before:
+            print(f"cleanup failed: {exc}")
+            return 0
+        return _outcome("refused", f"{exc}; nothing was written")
 
 
 def _replace(text, row, index, value=None):
@@ -736,12 +912,20 @@ def _replace(text, row, index, value=None):
     return "".join(lines)
 
 
-def set_item(id_, *, status=None, form=None, access=None):
+def set_item(id_, *, status=None, form=None, access=None, title=None, by=None, topic=None):
     def operation(old, token):
         parsed = parse_library(old)
         row = next((row for row in parsed.items if row.id == id_), None)
         if row is None:
             return _outcome("refused", "item not found")
+        if any(value is not None for value in (title, by, topic)):
+            if title is not None and (not title.strip() or "|" in title):
+                return _outcome("refused", "title must not be empty or contain |")
+            if any(value is not None and not (not (_EMAIL.search(value) or _PATH.search(value)) if key == "title" else _safe(value))
+                   for key, value in (("title", title), ("by", by), ("topic", topic))):
+                return _outcome("refused", "private item field")
+            updates = {index: value for index, value in ((2, title), (3, by), (4, topic)) if value is not None}
+            return _save(_replace(old, row, updates), old, token)
         if status is not None:
             if not _status(status):
                 return _outcome("refused", "unknown status")
@@ -797,7 +981,7 @@ def _separator(lines, *, common=True):
     return None
 
 
-def _source(path, columns, explicit=False):
+def _source(path, columns, explicit=False, header=False):
     path = Path(path)
     try:
         data = path.read_bytes().decode("utf-8-sig")
@@ -805,38 +989,68 @@ def _source(path, columns, explicit=False):
         raise ValueError("unreadable list encoding") from exc
     if "\0" in data:
         raise ValueError("unreadable list encoding")
-    lines = data.splitlines()
+    lines = data.splitlines(keepends=True)
+    result = []
     common = _separator(lines)
     if not explicit and common:
         raise ValueError(f"These lines have {common[1]} parts. Say which is the title and which the author, "
                          "for example --columns title=1,author=2. For one title per line, use --columns title=1.")
     suffix = path.suffix.casefold()
-    delimiter = "\t" if suffix == ".tsv" or "\t" in data else "," if suffix == ".csv" else None
+    delimiter = "," if suffix == ".csv" else "\t" if suffix == ".tsv" or (
+        suffix == ".txt" and "\t" in data and explicit and len(columns) > 1) else None
     if explicit and delimiter is None and columns != {"title": 0}:
-        selected = common or _separator(lines, common=False)
-        delimiter = selected[0] if selected else None
-    if delimiter:
-        rows = []
-        for line, raw in enumerate(lines, 1):
-            row = _parts(raw, delimiter)
-            if row is None:
-                rows.append((line, {}, True))
+        delimiter = (common or _separator(lines, common=False) or (None,))[0]
+    if delimiter and len(delimiter) == 1:
+        notes, record = [], 0
+        reader = csv.reader(io.StringIO(data, newline=""), delimiter=delimiter, strict=True)
+        while True:
+            start = reader.line_num + 1
+            try:
+                row = next(reader)
+            except StopIteration:
+                break
+            except csv.Error:
+                record += 1
+                result.append((start, {}, True))
+                notes.append((0, {"_info": f"lines {start} to {len(lines)}: unreadable record"}, False))
+                break
+            end = reader.line_num
+            record += 1
+            if end > start:
+                notes.append((0, {"_info": f"one record covers lines {start} to {end}"}, False))
+            if record == 1 and header:
                 continue
             if not row or not any(cell.strip() for cell in row):
-                if any(value.strip() for value in lines[line:]):
-                    rows.append((line, {}, True))
+                if end < len(lines):
+                    result.append((start, {}, True))
                 continue
-            if line == 1 and columns["title"] < len(row) and row[columns["title"]].strip().casefold() in {"title", "name"}:
+            if record == 1 and not header and columns["title"] < len(row) and row[columns["title"]].strip().casefold() in {"title", "name"}:
                 headers = {"by": {"author", "by"}, "kind": {"kind"}, "form": {"form"}, "place": {"place"},
                            "got": {"got"}, "topic": {"topic"}, "status": {"status"}, "access": {"access"}}
                 if len(columns) == 1 or any(index < len(row) and row[index].strip().casefold() in headers.get(key, set())
                                             for key, index in columns.items() if key != "title"):
                     continue
             values = {key: row[index].strip() if index < len(row) else "" for key, index in columns.items()}
-            rows.append((line, values, len(row) <= max(columns.values())))
-        return rows
-    return [(i, {"title": line.strip()}, not bool(line.strip())) for i, line in enumerate(lines, 1)
-            if line.strip() or any(value.strip() for value in lines[i:])]
+            bad = len(row) <= max(columns.values()) or any("\n" in row[index] or "\r" in row[index]
+                                                          for index in columns.values() if index < len(row))
+            result.append((start, values, bad))
+            if bad and end > start:
+                notes.append((0, {"_info": f"lines {start} to {end}: unreadable columns"}, False))
+        if notes:
+            result.append((0, {"_info": f"{record} records from {len(lines)} lines"}, False))
+            result.extend(notes)
+        return result
+    if delimiter:
+        for i, raw in enumerate(lines, 1):
+            parts = raw.split(delimiter)
+            values = {key: parts[index].strip() if index < len(parts) else "" for key, index in columns.items()}
+            if i == 1 and header or not raw.strip() and not any(value.strip() for value in lines[i:]):
+                continue
+            result.append((i, values, len(parts) <= max(columns.values()) or not raw.strip()))
+        return result
+    result.extend((i, {"title": line.strip()}, not bool(line.strip())) for i, line in enumerate(lines, 1)
+                  if (not header or i > 1) and (line.strip() or any(value.strip() for value in lines[i:])))
+    return result
 
 
 def _norm(value):
@@ -845,7 +1059,7 @@ def _norm(value):
 
 
 def _next_id(parsed):
-    return max([int(row.id[4:]) for row in parsed.items] + [0]) + 1
+    return max([int(value) for value in re.findall(r"\bLIB-(\d+)\b", parsed.raw)] + [0]) + 1
 
 
 def _new_rows(values, options):
@@ -854,23 +1068,66 @@ def _new_rows(values, options):
     by = values.get("by") or "-"
     form = values.get("form") or options.get("form") or "-"
     place = values.get("place") or options.get("place") or "-"
-    got = values.get("got") or options.get("got") or "unknown"
+    got = (values.get("got") if values.get("got") != "-" else None) or options.get("got") or "unknown"
     topic = values.get("topic") or "-"
     status = values.get("status") or "-"
     access = values.get("access") or "unknown"
     return title, kind, by, form, place, got, topic, status, access
 
 
+def _author_words(value):
+    return {word for word in re.findall(r"[^\W_]+", _norm(value), re.UNICODE) if len(word) > 1}
+
+
+def _match_item(matches, by, form, place, copies, *, saved):
+    exact = [row for row in matches if by != "-" and row.by != "-" and _norm(row.by) == _norm(by)]
+    if exact:
+        return exact[0], None
+    if by == "-":
+        absent = [row for row in matches if row.by == "-" and
+                  (any(copy.item == row.id and copy.form == form and copy.place == place for copy in copies)
+                   if form != "-" else not any(copy.item == row.id for copy in copies))]
+        if absent and saved:
+            return absent[0], None
+    if (by == "-" or any(row.by == "-" for row in matches) or
+            any(row.by != "-" and by != "-" and _author_words(row.by) & _author_words(by) for row in matches)):
+        return None, "unclear: another or unknown author"
+    return None, "same title as " + min(matches, key=lambda row: int(row.id[4:])).id + " by another author"
+
+
+def _finish_links(parsed, rows):
+    from lib.learning_records import parse_results
+    learning = _target().with_name("learning.md")
+    if not learning.exists():
+        return []
+    items = list(parsed.items) + [Item(*row.values) for row in rows if row.section == "Items"]
+    links = []
+    for result in parse_results(learning.read_bytes().decode("utf-8"))[0]:
+        if result.word != "finished" or _finish_id(result.subject):
+            continue
+        matches = [row for row in items if _norm(row.title) == _norm(result.subject)]
+        if len(matches) > 1:
+            links.append(f"result line {result.line}: {', '.join(row.id for row in matches)}; Artha asks which")
+        elif len(matches) == 1 and any(row.section == "Items" and row.values[0] == matches[0].id for row in rows):
+            row = matches[0]
+            links.append(f"{row.id} -> result line {result.line}")
+            note = " ".join(part for part in (row.title, result.note, "corrected") if part)
+            links.append(f"- {result.date or 'unknown'} | {row.id} | finished | {result.source} | {note}")
+    return links
+
+
 def _classify(parsed, rows, options):
     preview = Preview(counts=dict.fromkeys(("new", "already known", "another copy", "unclear", "unreadable"), 0))
     next_id = _next_id(parsed)
-    titles = {}
-    def register(row):
-        titles.setdefault((_norm(row.title), row.kind), []).append(row)
-    for row in parsed.items:
-        register(row)
+    titles = defaultdict(list)
+    for row in parsed.items: titles[_norm(row.title), row.kind].append(row)
     copies = list(parsed.copies)
+    no_author = set()
+    good = []
     for line, values, unreadable in rows:
+        if "_info" in values:
+            preview.problems.append((0, values["_info"]))
+            continue
         if unreadable:
             preview.counts["unreadable"] += 1
             preview.problems.append((line, "unreadable columns"))
@@ -880,50 +1137,69 @@ def _classify(parsed, rows, options):
             preview.problems.append((line, "unclear: sensitive or missing value"))
             continue
         title, kind, by, form, place, got, topic, status, access = _new_rows(values, options)
+        if kind == "course" and by == "-" and place != "-":
+            by = place
         if kind not in _KINDS or not _got(got) or not _access(access) or not _status(status):
             preview.counts["unclear"] += 1
             preview.problems.append((line, "unclear: unknown library value"))
             continue
+        if form == "-" and (got != "unknown" or place != "-" or access != "unknown"):
+            preview.counts["unclear"] += 1
+            preview.problems.append((line, "unclear: add --form"))
+            continue
+        good.append((line, title))
         matches = titles.get((_norm(title), kind), [])
+        repeated_no_author = by == "-" and (_norm(title), kind) in no_author
+        if by == "-": no_author.add((_norm(title), kind))
+        match = None
         if matches:
-            same = [row for row in matches if by != "-" and row.by != "-" and _norm(row.by) == _norm(by)]
-            if not same:
+            if repeated_no_author:
                 preview.counts["unclear"] += 1
-                author = f" ({by})" if by != "-" else ""
-                preview.problems.append((line, f"unclear: another or unknown author for {title}{author}"))
+                preview.problems.append((line, "unclear: another or unknown author"))
                 continue
-            match = same[0]
-            if form == "-" or any(copy.item == match.id and copy.form == form and (place == "-" or copy.place == place) for copy in copies):
+            match, reason = _match_item(matches, by, form, place, copies, saved=any(row in parsed.items for row in matches))
+            if match is None:
+                if not reason.startswith("same title"):
+                    preview.counts["unclear"] += 1
+                    preview.problems.append((line, f"{reason} for {title}"))
+                    continue
+                preview.problems.append((line, reason))
+            elif form == "-" or any(copy.item == match.id and copy.form == form and (place == "-" or copy.place == place) for copy in copies):
+                old = next((copy for copy in copies if copy.item == match.id and copy.form == form and
+                            (place == "-" or copy.place == place)), None)
+                if old and (access != "unknown" and old.access != access or got != "unknown" and
+                            old.got.split(" ", 1)[0] != got.split(" ", 1)[0]):
+                    preview.problems.append((line, f"new facts not saved for {match.id}"))
                 preview.counts["already known"] += 1
                 continue
-            preview.counts["another copy"] += 1
-            copy = Copy(match.id, form, place, got, access, "-")
-        else:
+            else:
+                preview.counts["another copy"] += 1
+        if match is None:
             match = Item(f"LIB-{next_id}", kind, title, by, topic, status)
             next_id += 1
-            register(match)
+            titles[_norm(match.title), match.kind].append(match)
             preview.rows.append(PreviewRow("Items", [match.id, kind, title, by, topic, status], line))
             preview.counts["new"] += 1
-            if form == "-":
-                continue
-            copy = Copy(match.id, form, place, got, access, "-")
+        if form == "-":
+            continue
+        copy = Copy(match.id, form, place, got, access, "-")
         copies.append(copy)
         preview.rows.append(PreviewRow("Copies", [copy.item, copy.form, copy.place, copy.got, copy.access, copy.checked], line))
+    no_form = sum(reason == "unclear: add --form" for _, reason in preview.problems)
+    if no_form > 1:
+        preview.problems = [(line, reason) for line, reason in preview.problems if reason != "unclear: add --form"]
+        preview.problems.append((0, f"{no_form} rows: add --form"))
     if options.get("complete"):
         missing = [row for row in parsed.items if not row.status.startswith("same as ") and
                    (not options.get("kind") or row.kind == options["kind"]) and
                    row.id not in {row.values[0] for row in preview.rows if row.section == "Items"} and
                    not any(_norm(row.title) == _norm(values.get("title", "")) for _, values, _ in rows)]
         preview.problems.extend((0, f"missing from complete list: {row.id}") for row in missing)
-    learning = _target().with_name("learning.md")
-    if learning.is_file():
-        from lib.learning_records import parse_results
-        for result in parse_results(learning.read_bytes().decode("utf-8"))[0]:
-            if result.word != "finished" or _finish_id(result.subject):
-                continue
-            for row in preview.rows:
-                if row.section == "Items" and _norm(row.values[2]) == _norm(result.subject):
-                    preview.links.append(f"{row.values[0]} -> result line {result.line}")
+    preview.links = _finish_links(parsed, preview.rows)
+    bad = {line for line, reason in preview.problems if reason.startswith(("unclear", "unreadable"))}
+    titles = [title for line, title in good if line not in bad]
+    if titles:
+        preview.problems.append((0, "titles: " + "; ".join(titles[:3])))
     return preview
 
 
@@ -985,6 +1261,7 @@ def _store(preview):
     data = {"code": preview.code, "revision": preview.revision, "source": preview.source, "counts": preview.counts,
             "problems": preview.problems, "links": preview.links,
             "options": preview.options, "columns": preview.columns, "folder": preview.folder, "many": preview.many,
+            "header": preview.header,
             "rows": [{"section": row.section, "values": row.values, "line": row.line} for row in preview.rows]}
     result = state_writer.write_atomic(path, json.dumps(data, ensure_ascii=False))
     if not result.success:
@@ -1003,7 +1280,8 @@ def _load(code):
     data = json.loads(path.read_bytes().decode("utf-8"))
     preview = Preview(data["code"], data["revision"], [PreviewRow(**row) for row in data["rows"]],
                       data["counts"], data["problems"], data["links"], data.get("source"), options=data.get("options", {}),
-                      columns=data.get("columns"), folder=data.get("folder"), many=data.get("many", False))
+                      columns=data.get("columns"), folder=data.get("folder"), many=data.get("many", False),
+                      header=data.get("header", False))
     return preview
 
 
@@ -1032,25 +1310,30 @@ def _describe(preview):
     return preview
 
 
-def add_list(*, file=None, folder=None, columns=None, kind=None, form=None, place=None, got=None, complete=False, many=False):
+def add_list(*, file=None, folder=None, columns=None, kind=None, form=None, place=None, got=None, complete=False, many=False, header=False):
     options = {"kind": kind, "form": form, "place": place, "got": got, "complete": complete}
-    old = _read()
+    absent = not _target().is_file()
+    old = _template() if absent else _read()
+    damaged = [reason for _, reason in parse_library(old).errors if " header" in reason or " section" in reason]
+    if damaged:
+        return _outcome("refused", "; ".join(damaged))
     if folder is not None:
         if not FOLDER_COMMANDS_ENABLED:
             return _outcome("refused", "folder commands are off until the owner's laptop test")
         parsed = folder_rows(folder, many=many)
-        preview = Preview(revision=_revision(old), rows=parsed.rows, counts=parsed.counts, problems=parsed.problems)
+        preview = Preview(revision="absent" if absent else _revision(old), rows=parsed.rows, counts=parsed.counts, problems=parsed.problems)
         preview.folder = folder
         preview.many = many
     else:
-        rows = _source(file, _columns(columns), explicit=columns is not None)
+        rows = _source(file, _columns(columns), explicit=columns is not None, header=header)
         if len(rows) > 50 and _private_source(file) is not None:
             print("for long lists, save a file; pasted titles may contain errors")
         preview = _classify(parse_library(old), rows, options)
-        preview.revision = _revision(old)
+        preview.revision = "absent" if absent else _revision(old)
         preview.source = str(Path(file).resolve())
         preview.columns = columns
     preview.options = options
+    preview.header = header
     _store(preview)
     print(_describe(preview).output)
     return 0
@@ -1061,17 +1344,33 @@ def save_preview(code):
     if preview is None:
         return _outcome("refused", "wrong preview code")
     def operation(old, token):
-        if preview.revision != _revision(old):
+        absent = not _target().is_file()
+        revision = "absent" if absent else _revision(old)
+        if preview.revision != revision:
             if preview.folder or preview.source and Path(preview.source).is_file():
                 add_list(file=preview.source, folder=preview.folder, columns=preview.columns, many=preview.many,
-                         **preview.options)
+                         header=preview.header, **preview.options)
                 return _outcome("refused", "library changed; a new preview is shown")
             return _outcome("refused", "library changed; make a new preview")
-        result = _save(_apply(old, preview.rows), old, token)
+        base = _template() if absent else old
+        result = _save(_apply(base, preview.rows), old, token)
         if result == 0:
-            _delete_preview(preview)
+            try:
+                _delete_preview(preview)
+            except OSError as exc:
+                print(f"cleanup failed: {exc}")
+            try:
+                links = _finish_links(parse_library(base), preview.rows)
+            except (OSError, UnicodeError):
+                print("finish links could not be refreshed; run check")
+                return result
+            for link in links:
+                if link.startswith("- "):
+                    print(link)
+                elif "Artha asks which" in link:
+                    print(link)
         return result
-    return _guarded(operation)
+    return _guarded(operation, allow_absent=True)
 
 
 def _onedrive_root():
@@ -1254,6 +1553,9 @@ def add_commands(subparsers):
     command.add_argument("--status")
     command.add_argument("--form")
     command.add_argument("--access")
+    command.add_argument("--title")
+    command.add_argument("--by")
+    command.add_argument("--topic")
     command.set_defaults(func=_set_command)
     command = subparsers.add_parser("add-list")
     command.add_argument("--file", type=Path)
@@ -1265,6 +1567,7 @@ def add_commands(subparsers):
     command.add_argument("--got")
     command.add_argument("--complete", action="store_true")
     command.add_argument("--many", action="store_true")
+    command.add_argument("--header", action="store_true")
     command.add_argument("--save")
     command.set_defaults(func=_add_command)
 
@@ -1286,8 +1589,12 @@ def _count_command(args):
 
 
 def _set_command(args):
+    if any(value is not None for value in (args.title, args.by, args.topic)):
+        if args.status is not None or args.form is not None or args.access is not None:
+            return _outcome("refused", "provide status, form and access, or title, by and topic")
+        return set_item(args.item, title=args.title, by=args.by, topic=args.topic)
     if (args.status is None) == (args.form is None or args.access is None) or (args.status is not None and (args.form or args.access)):
-        return _outcome("refused", "provide status or form and access")
+        return _outcome("refused", "provide status, form and access, or title, by and topic")
     return set_item(args.item, status=args.status, form=args.form, access=args.access)
 
 
@@ -1298,6 +1605,6 @@ def _add_command(args):
         if (args.file is None) == (args.folder is None):
             return _outcome("refused", "provide a file or folder")
         return add_list(file=args.file, folder=args.folder[0] if args.folder and len(args.folder) == 1 else args.folder, columns=args.columns, kind=args.kind, form=args.form,
-                        place=args.place, got=args.got, complete=args.complete, many=args.many)
+                        place=args.place, got=args.got, complete=args.complete, many=args.many, header=args.header)
     except (OSError, ValueError) as exc:
         return _outcome("refused", str(exc))

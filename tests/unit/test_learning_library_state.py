@@ -220,3 +220,18 @@ def test_home_export_receives_root_not_learning_files():
     assert len(calls) == 1
     assert [arg.id for arg in calls[0].args] == ["_REPO_ROOT"]
     assert [(keyword.arg, keyword.value.id) for keyword in calls[0].keywords] == [("dry_run", "dry_run")]
+
+
+def test_library_creation_refuses_recorded_hash_and_unreadable_handoff(tmp_path):
+    from lib.learning_library import check_library_creation
+    root = tmp_path
+    state = root / "state"
+    state.mkdir()
+    manifest = state / ".handoff.json"
+    manifest.write_text(json.dumps({"files": {"state/learning_library.md": "old-hash"}}))
+    assert "A library existed before" in check_library_creation(root)
+    manifest.write_text("{broken")
+    assert "handoff record is unreadable" in check_library_creation(root)
+    manifest.write_text(json.dumps({"files": {"state/learning_library.md": None}}))
+    (state / "learning.md").write_text("LIB-42")
+    assert "A library existed before" in check_library_creation(root)

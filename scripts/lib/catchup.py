@@ -527,11 +527,11 @@ def _write_digest(directory: Path, evidence: Path, root: Path, local_date: str |
     return str(path)
 
 
-def _save_answer(directory: Path, answer: dict[str, Any]) -> None:
+def _save_answer(directory: Path, answer: dict[str, Any]) -> bool:
     """start.json lets a chat whose memory was shortened continue this run instead of starting another."""
     from lib.state_writer import write_atomic
     # A convenience copy: the caller has the answer itself, so a failure is not an error.
-    write_atomic(directory / "start.json", json.dumps(answer, ensure_ascii=False, indent=1))
+    return write_atomic(directory / "start.json", json.dumps(answer, ensure_ascii=False, indent=1)).success
 
 
 def _note_revision(run_id: str, target: str, result: dict[str, Any]) -> dict[str, Any]:
@@ -540,10 +540,59 @@ def _note_revision(run_id: str, target: str, result: dict[str, Any]) -> dict[str
         try:
             answer = json.loads((directory / "start.json").read_text(encoding="utf-8"))
             answer["revisions"][target] = result["revision"]
-            _save_answer(directory, answer)
-        except (OSError, ValueError, KeyError, TypeError):
-            pass  # the save itself is done and its revision is in this result
+            if _save_answer(directory, answer) is False:
+                _write_note(result, f"after {result['outcome']}: could not write start.json revision")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _write_note(result, f"after {result['outcome']}: revision note failed: {exc}")
     return result
+
+
+def _write_note(result: dict[str, Any], message: str) -> dict[str, Any]:
+    result["notes"] = [*result.get("notes", []), message]
+    return result
+
+
+def _handoff_reason(reason: str) -> str:
+    if "handoff" not in reason.casefold():
+        return reason
+    import handoff
+    try:
+        return handoff.open_run_message() or f"{reason}; nothing was written"
+    except (OSError, ValueError):
+        return f"{reason}; nothing was written"
+
+
+def _optional_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def _learning_inputs(root: Path) -> tuple[str | None, str | None]:
+    from lib.learning_records import read_goals
+    goals = _optional_text(root / "state" / "goals.md")
+    if goals is not None and read_goals(goals) is None:
+        goals = None
+    library = _optional_text(root / "state" / "learning_library.md")
+    if library is not None:
+        from lib.learning_library import parse_library
+        if parse_library(library).errors:
+            library = None
+    return goals, library
+
+
+def _library_creation(text: str) -> str | None:
+    from lib.learning_library import _template, check_library_change, parse_library
+    template = _template()
+    parsed = parse_library(text)
+    rows = {row.line for group in (parsed.items, parsed.copies, parsed.modules) for row in group}
+    kept = [line for number, line in enumerate(text.splitlines(), 1) if number not in rows and line.strip()]
+    expected = [line for line in template.splitlines() if line.strip()]
+    errors = [error for error in check_library_change(template, text) if error != "library passes 2 MiB"]
+    if kept != expected or parsed.errors or errors:
+        return "a first library save accepts only templates/state/learning_library.md, unchanged or with valid rows"
+    return None
 
 
 def _prior_refusal(path: Path) -> dict[str, str] | None:
@@ -753,15 +802,27 @@ def apply_edits(current: str, edits: str) -> str:
 
 def write(*, run_id: str, target: str, expected_revision: str | None = None,
           input_path: str | None = None, edit: bool = False) -> dict[str, Any]:
-    return _note_revision(run_id, target, _write(
-        run_id=run_id, target=target, expected_revision=expected_revision, input_path=input_path, edit=edit))
+    result = _write(run_id=run_id, target=target, expected_revision=expected_revision, input_path=input_path, edit=edit)
+    try:
+        return _note_revision(run_id, target, result)
+    except (OSError, ValueError, RuntimeError) as exc:
+        if result.get("outcome") in {"saved", "unchanged"}:
+            return _write_note(result, f"after {result['outcome']}: {exc}")
+        raise
 
 
 def _write(*, run_id: str, target: str, expected_revision: str | None = None,
           input_path: str | None = None, edit: bool = False) -> dict[str, Any]:
     import checkpoint
-    from catchup_core.session_lock import publication_fences
+    from catchup_core.session_lock import SessionBusy, publication_fences
     from lib import state_writer
+    notes = []
+    confirmed = False
+    revision = None
+    writing = False
+    def saved() -> dict[str, Any]:
+        result = {"outcome": "saved", "revision": revision[:_SHORT]}
+        return {**result, "notes": notes} if notes else result
     try:
         checkpoint.require_current(run_id)
         path = _target(target)
@@ -774,7 +835,7 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
     except (checkpoint.PipelineCheckpointConflict, checkpoint.PipelineCheckpointUnavailable) as exc:
         return {"outcome": "refused", "reason": str(exc)}
     except (ValueError, UnicodeError) as exc:
-        return {"outcome": "refused", "reason": str(exc)}
+        return {"outcome": "refused", "reason": _handoff_reason(str(exc))}
     cp = checkpoint._pipeline_path(None)
     manifest = _root() / "state" / ".handoff.json"
     try:
@@ -825,21 +886,33 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
                     raise ValueError("; ".join(errors))
             if path.parent == _root() / "state" and path.name.casefold() == "learning.md":
                 from datetime import date
-                from lib.learning_records import check_learning_change, drop_repeated_results, with_updated_date
+                from lib.learning_records import drop_repeated_results, review_learning_change, with_updated_date
                 current = path.read_bytes().decode("utf-8") if path.is_file() else ""
                 if text != current:
                     text = drop_repeated_results(current, text)
-                    errors = check_learning_change(current, text)
+                    goals, library = _learning_inputs(_root())
+                    errors, notes = review_learning_change(current, text, goals_text=goals, library_text=library)
                     if errors:
-                        raise ValueError("; ".join(errors))
+                        return {"outcome": "refused", "reason": "; ".join(errors)}
                     if text != current:
                         text = with_updated_date(text, date.today())
             if path.parent == _root() / "state" and path.name.casefold() == "learning_library.md":
-                from lib.learning_library import check_library_change
+                from datetime import date
+                from lib.learning_library import WARN_BYTES, check_library_change, check_library_creation
+                from lib.learning_records import with_updated_date
                 current = path.read_bytes().decode("utf-8") if path.is_file() else ""
+                if not path.is_file():
+                    if reason := check_library_creation(_root(), in_run=True):
+                        raise ValueError(reason)
+                    if reason := _library_creation(text):
+                        raise ValueError(reason)
                 errors = check_library_change(current, text)
                 if errors:
                     raise ValueError("; ".join(errors))
+                if text != current:
+                    if len(text.encode("utf-8")) > WARN_BYTES:
+                        notes.append("library passes 2 MiB")
+                    text = with_updated_date(text, date.today())
             if path.suffix == ".age":
                 from catchup_core.vault import VaultConflict, VaultError, VaultUncertain
                 from foundation import get_age_vault
@@ -872,7 +945,8 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
             if original is not None and original == text.encode("utf-8"):
                 checkpoint.record_write(run_id, target, intent_sha=_sha(text.encode()), before_sha=_sha(original),
                                         result="unchanged", revision=token.revision)
-                return {"outcome": "unchanged", "revision": token.revision[:_SHORT]}
+                return {"outcome": "unchanged", "revision": token.revision[:_SHORT],
+                        **({"notes": notes} if notes else {})}
             written = checkpoint.record_write(
                 run_id, target, intent_sha=_sha(text.encode()),
                 before_sha="" if original is None else _sha(original), result="intent",
@@ -880,6 +954,7 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
             )
             if not isinstance(written, dict) or written.get("writes", {}).get(target, {}).get("result") != "intent":
                 raise RuntimeError("Catch-up write intent was not recorded")
+            writing = True
             result = state_writer.write(path, text, expected_token=token, domain=path.stem, source="catchup",
                                         snapshot=False, pii_check=False, run_id=run_id,
                                         _already_fenced=state_writer._PRELOCKED_STATE_WRITE)
@@ -888,16 +963,48 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
                 return {"outcome": "uncertain", "reason": "; ".join(result.middleware_log[-2:])}
             if not result.success:
                 checkpoint.record_write(run_id, target, result="refused")
-                return {"outcome": "refused", "reason": "; ".join(result.middleware_log[-2:])}
+                return {"outcome": "refused", "reason": _handoff_reason("; ".join(result.middleware_log[-2:]))}
+            confirmed = True
+            revision = state_writer._token_for_bytes(path, text.encode("utf-8")).revision
             revision = state_writer.read_versioned(path)[1].revision
             checkpoint.record_write(run_id, target, result="saved", revision=revision)
-            return {"outcome": "saved", "revision": revision[:_SHORT]}
+            return saved()
     except checkpoint.PipelineCheckpointConflict as exc:
+        if confirmed:
+            notes.append(f"after saved: {exc}")
+            return saved()
         return {"outcome": "refused", "reason": str(exc)}
-    except (state_writer.StateWriteConflict, ValueError) as exc:
-        return {"outcome": "refused", "reason": str(exc)}
+    except SessionBusy as exc:
+        if confirmed:
+            notes.append(f"after saved: {exc}")
+            return saved()
+        return {"outcome": "refused", "reason": f"{exc}; nothing was written"}
+    except state_writer.StateWriteConflict as exc:
+        if confirmed:
+            notes.append(f"after saved: {exc}")
+            return saved()
+        reason = _handoff_reason(str(exc))
+        if (target == "state/goals.md" and "handoff" not in reason.casefold() and "Catch-up" not in reason
+                and any(word in reason.casefold() for word in ("changed", "conflict", "generation"))):
+            reason = f"Goal file changed: {reason}"
+        return {"outcome": "refused", "reason": reason}
+    except ValueError as exc:
+        if confirmed:
+            notes.append(f"after saved: {exc}")
+            return saved()
+        reason = _handoff_reason(str(exc))
+        if any(word in reason.casefold() for word in ("backup", "backed up")) and "nothing was written" not in reason:
+            reason += "; nothing was written"
+        return {"outcome": "refused", "reason": reason}
     except Exception as exc:
         from catchup_core.vault import VaultConflict, VaultUncertain
+        if confirmed:
+            notes.append(f"after saved: {exc}")
+            return saved()
+        if writing and isinstance(exc, OSError):
+            return {"outcome": "uncertain", "reason": str(exc)}
+        if isinstance(exc, OSError):
+            return {"outcome": "refused", "reason": f"{exc}; nothing was written"}
         if isinstance(exc, VaultConflict):
             return {"outcome": "refused", "reason": str(exc)}
         if isinstance(exc, VaultUncertain):

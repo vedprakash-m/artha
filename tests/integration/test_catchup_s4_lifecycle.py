@@ -1424,7 +1424,12 @@ def test_learning_result_and_goal_sprint_guards_apply_to_both_catchup_inputs(ins
     goals = install.root / "state" / "goals.md"
     goals.write_text(old_goal, encoding="utf-8")
     learning = install.root / "state" / "learning.md"
-    old_learning = "---\nlast_updated: 2026-12-22\n---\n# Learning\n\n## Recent Learning Activity\nanchor\n"
+    old_learning = ("---\nlast_updated: 2026-12-22\n---\n# Learning\n\n## Roadmaps\n"
+                    "### R1 | Garden | active | 1\n- Stage S1: One | G-001\n"
+                    "| Step | Role | I can show | Proof | After | Use | Size | Cost |\n"
+                    "|---|---|---|---|---|---|---|---|\n"
+                    "| S1.1 | core | Trial | Table | - | - | 1h | - |\n\n"
+                    "## Recent Learning Activity\nanchor\n")
     learning.write_text(old_learning, encoding="utf-8")
     run = _ready(install)
 
@@ -1459,6 +1464,47 @@ def test_learning_result_and_goal_sprint_guards_apply_to_both_catchup_inputs(ins
     assert "last_updated: 2026-12-22" not in learning.read_text()
     code, again = save("state/learning.md", "anchor", "anchor\n" + line + "\n", saved["revision"]) if edit else save("state/learning.md", old_learning, learning.read_text(), saved["revision"])
     assert code == 0 and again["outcome"] == "unchanged", again
+
+
+def test_gap1_catchup_template_start_write_finish_then_add_list(install, monkeypatch):
+    template = _PROJECT / "templates" / "state" / "learning_library.md"
+    target = install.root / "templates" / "state" / "learning_library.md"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(template.read_bytes())
+    run = _ready(install, real=True)
+    draft = install.root / "first" / "catchup" / run["run_id"] / "library.md"
+    draft.write_bytes(template.read_bytes())
+    code, saved = install.call("first", ["write", "--run-id", run["run_id"], "--target",
+                                         "state/learning_library.md", "--input", str(draft)], real=True)
+    assert code == 0 and saved["outcome"] == "saved", saved
+    _finish(install, run, real=True)
+    manifest = _json(install.root / "state" / ".handoff.json")
+    assert manifest["files"]["state/learning_library.md"]
+    source = install.root / "list.txt"
+    source.write_text("Seed Guide\n", encoding="utf-8")
+    keygen = shutil.which("age-keygen")
+    assert keygen
+    generated = subprocess.run([keygen], capture_output=True, text=True, check=True)
+    secret = next(line for line in generated.stdout.splitlines() if line.startswith("AGE-SECRET-KEY-"))
+    public = next(line.split(": ", 1)[1] for line in generated.stderr.splitlines() if "Public key:" in line)
+    hook = (f"foundation.get_private_key=lambda: {secret!r}; foundation.get_public_key=lambda: {public!r}; "
+            "os.environ['ARTHA_LOCAL_DIR']=str(root.parent / 'local'); "
+            "import runpy; runpy.run_path(str(root / 'scripts' / 'learning_records.py'), run_name='__main__')")
+    with monkeypatch.context() as patch:
+        patch.setenv("TEST_HOOK", hook)
+        preview = install.command("first", ["add-list", "--file", str(source), "--kind", "book"],
+                                  catchup_route=False, real=True)
+        assert preview.returncode == 0 and "new: 1" in preview.stdout, preview.stderr
+        code = preview.stdout.split("code: ", 1)[1].split()[0]
+        saved = install.command("first", ["add-list", "--save", code], catchup_route=False, real=True)
+        assert saved.returncode == 0, saved.stderr
+    assert "Seed Guide" in (install.root / "state" / "learning_library.md").read_text()
+    (install.root / "state" / "learning_library.md").unlink()
+    with monkeypatch.context() as patch:
+        patch.setenv("TEST_HOOK", "from lib.learning_library import check_library_creation; "
+                     "print(check_library_creation(root)); raise SystemExit(0)")
+        refused = install.command("first", [], catchup_route=False, real=True)
+    assert "A library existed before" in refused.stdout
 
 
 @pytest.mark.parametrize("edit", [False, True])

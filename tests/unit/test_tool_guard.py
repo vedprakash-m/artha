@@ -1869,6 +1869,8 @@ def test_pending_learning_read_forms_and_refusals(monkeypatch, tmp_path, tool):
         assert decide("next", "./scripts/learning_records.py")
         assert decide("next", "scripts/learning_records.py.evil")
     for arguments in [
+        "", "count --since yesterday", "count --month 2031",
+        'week --from 2031-06-01 --to 2031-06-07 --busy "all day"',
         "edit", "find --files LIB-2/3", 'find "--files"', 'find "--files" --page 2',
         "set LIB-3 --status finished", "add-list --save ABC",
         "next --minutes 0", "next --minutes -1", "next --extra", "next --minutes 1 --extra",

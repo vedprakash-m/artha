@@ -50,6 +50,39 @@ def _matching_manifest(root: Path, targets: tuple[Path, ...] | None = None) -> N
     )
 
 
+def test_open_run_message_is_read_only_and_names_start_laptop(tmp_path, monkeypatch):
+    monkeypatch.setattr(handoff, "_PROJECT_ROOT", tmp_path)
+    assert handoff.open_run_message() is None
+    _matching_manifest(tmp_path)
+    path = tmp_path / "state" / ".handoff.json"
+    original = json.loads(path.read_text())
+    today = datetime.now().date()
+    run = f"{today:%Y%m%d}-1221-abcd"
+    path.write_text(json.dumps({**original, "pending_run": run, "host": "TEST-HANDOFF-A"}))
+    assert handoff.open_run_message() == ('A Catch-up started at 12:21 on this laptop and is still marked open. '
+        'Wait for it. If it has stopped, say "brief" to recover it.')
+    path.write_text(json.dumps({**original, "pending_run": "20200101-0905-abcd", "host": "OTHER"}))
+    assert handoff.open_run_message() == ('A Catch-up started at 09:05 on 2020-01-01 on the other laptop and is still marked open. '
+        'Finish it there, or say "brief" here to take over.')
+    path.write_text(json.dumps({**original, "pending_run": "unusual", "host": "OTHER"}))
+    assert handoff.open_run_message() == ('A Catch-up is still marked open on the other laptop. '
+        'Finish it there, or say "brief" here to take over.')
+    path.write_text(json.dumps({**original, "completed_run": run}))
+    assert handoff.open_run_message() is None
+    path.write_bytes(b"broken")
+    with pytest.raises(ValueError, match="Expecting value"):
+        handoff.open_run_message()
+
+
+def test_review_missing_manifest_fields_are_normal_refusals(tmp_path, monkeypatch):
+    monkeypatch.setattr(handoff, "_PROJECT_ROOT", tmp_path)
+    path = tmp_path / "state" / ".handoff.json"
+    path.parent.mkdir()
+    path.write_text('{"schema_version":1}')
+    with pytest.raises(ValueError, match="invalid handoff manifest: missing sealed_at"):
+        handoff.open_run_message()
+
+
 def _fake_local_home(tmp_path: Path, monkeypatch) -> Path:
     home = tmp_path / "fake-home"
     local = home / ".artha-local"

@@ -1,6 +1,7 @@
 """Saving Learning results."""
 
 import io
+import re
 from datetime import date
 from pathlib import Path
 
@@ -10,10 +11,26 @@ import pytest
 HEADING = "## Recent Learning Activity"
 OLD = "- 2031-03-12 | LIB-1 Seed Guide | finished | me | Late report"
 NEW = "- 2031-05-05 | R1/S1.1 Two samples compared | shown | table | Two attempts needed"
+MIN_ROADS = """## Roadmaps
+### R1 | Fixture | active | 1
+- Stop if: no value
+- Review: 2031-06-10
+- Stage S1: Fixture | G-101
+| S1.1 | core | Trial | Proof | - | - | 1h | - |
+### R2 | Fixture two | active | 2
+- Stop if: no value
+- Review: 2031-06-10
+- Stage S1: Fixture | G-102
+| S1.1 | core | Trial | Proof | - | - | 1h | - |
+## Other
+"""
 
 
 def _text(*rows, newline="\n"):
-    return newline.join(["# Learning", "", HEADING, *rows, "", "## Other", "unchanged", ""])
+    text = newline.join(["# Learning", "", HEADING, *rows, "", "## Other", "unchanged", ""])
+    if "anchor" in rows or any(re.search(r"\bR\d+/S\d+\.\d+", row) for row in rows):
+        text += MIN_ROADS.replace("\n", newline)
+    return text
 
 
 def _edit(old, new):
@@ -63,14 +80,14 @@ def test_retry_drops_only_identical_result_lines_and_keeps_crlf():
 
 def test_every_standing_word_progress_and_second_source_does_not_add_progress():
     from lib.learning_records import RESULT_WORDS, parse_results, progress_date
-    from scripts import learning_records
 
     for word in RESULT_WORDS:
         row = f"- 2031-04-03 | X | {word} | me"
         assert progress_date(parse_results(_text(row))[0]) == (None if word == "disputed" else date(2031, 4, 3))
     old = _text(OLD)
-    assert learning_records._new_progress(old, old.replace("me |", "me 2031-04-03; certificate |")) is None
-    assert learning_records._new_progress(old, old.replace("2031-03-12", "2031-03-13")) is None
+    from lib.learning_records import progress_date, result_changes
+    assert progress_date(result_changes(old, old.replace("me |", "me 2031-04-03; certificate |"))[0]) is None
+    assert progress_date(result_changes(old, old.replace("2031-03-12", "2031-03-13"))[0]) is None
 
 
 def test_learning_edit_crlf_non_ascii_and_older_free_text(tmp_path, monkeypatch, capsys):
@@ -91,11 +108,11 @@ def test_learning_edit_saves_missing_heading_and_progress(tmp_path, monkeypatch,
     from scripts import learning_records
 
     path = tmp_path / "learning.md"
-    path.write_bytes(b"# Learning\n\nold\n")
+    path.write_bytes(("# Learning\n\nold\n" + MIN_ROADS).encode())
     monkeypatch.setattr(learning_records, "_target", lambda: path)
     assert learning_records.edit(_edit("old", "old\n" + NEW + "\n")) == 2
     assert f"put the result under `{HEADING}`; add that heading in the same edit if it is missing" in capsys.readouterr().out
-    assert path.read_bytes() == b"# Learning\n\nold\n"
+    assert path.read_bytes() == ("# Learning\n\nold\n" + MIN_ROADS).encode()
     assert learning_records.edit(_edit("old", "old\n" + HEADING + "\n" + NEW + "\n")) == 0
     assert capsys.readouterr().out.splitlines() == ["saved: Learning updated", "progress: 2031-05-05"]
     saved = path.read_bytes().decode()
@@ -183,7 +200,7 @@ def test_retry_first_heading_in_middle_preserves_bytes(tmp_path, monkeypatch, ca
     from scripts import learning_records
 
     path = tmp_path / "learning.md"
-    old = "# Learning\n\nbefore\nanchor\nmiddle\nafter\n\n## Other\nend\n".replace("\n", newline)
+    old = ("# Learning\n\nbefore\nanchor\nmiddle\nafter\n\n## Other\nend\n" + MIN_ROADS).replace("\n", newline)
     path.write_bytes(old.encode())
     monkeypatch.setattr(learning_records, "_target", lambda: path)
     blocks = _edit("anchor\nmiddle", "anchor\n" + HEADING + "\n" + NEW + "\nmiddle\n")
@@ -253,7 +270,7 @@ def test_learning_edit_missing_file_and_real_handoff_refusal(tmp_path, monkeypat
                                                   '"pending_run":"synthetic","host":"host"}')
     monkeypatch.setattr(handoff, "_PROJECT_ROOT", root)
     assert learning_records.edit(_edit("anchor", "anchor\n" + NEW + "\n")) == 2
-    assert "finish or restart `brief` first" in capsys.readouterr().out
+    assert "Catch-up is still marked open" in capsys.readouterr().out
 
 
 def test_cli_input_file_and_stdin(tmp_path, monkeypatch):
@@ -409,7 +426,7 @@ def test_next_proof_replacement_outside_waits_and_active_goals():
     assert next_steps(roads, _goals(), [], minutes=20).ready == []
     rows = parse_results(_text("- 2031-05-05 | R1/S1.1 Two samples | shown | table",
                                "- 2031-05-06 | R1/S1.1 Two samples | disputed | table"))[0]
-    assert next_steps(roads, _goals(), rows).ready[0].id == "S1.1"
+    assert next_steps(roads, _goals(), rows).ready[0].id == "S1.2"
     roads = parse_roadmaps(_garden().replace("S1.1 | LIB-2", "outside: friend | LIB-2"))[0]
     assert ("R1", "S1.2", "outside: friend") in next_steps(roads, _goals(), []).blocked
 
@@ -463,11 +480,11 @@ def test_cli_roadmap_commands_are_read_only_and_register_library(tmp_path, monke
     output = capsys.readouterr().out
     assert "missing library link LIB-1" in output and "missing library link LIB-2" in output
     assert learning_records.main(["next", "--minutes", "45"]) == 0
-    assert "ready: none" in capsys.readouterr().out
+    assert "Goals are unavailable" in capsys.readouterr().out
     assert learning_records.main(["cost", "R1"]) == 0
     assert "75-115 EUR" in capsys.readouterr().out
     assert learning_records.main(["week", "--from", "2031-05-05", "--to", "2031-05-07"]) == 0
-    assert "Work time not visible" in capsys.readouterr().out
+    assert "Goals are unavailable" in capsys.readouterr().out
     assert learning_records.main(["find", "--page", "1", "soil"]) == 0
     capsys.readouterr()
     assert path.read_bytes() == before
@@ -504,8 +521,8 @@ def test_u27_all_roadmap_errors_keep_line_numbers_and_other_roadmaps():
     text = text.replace("A map | - | - | 2h", "A map | - | - | broken")
     roads, errors = parse_roadmaps(text)
     assert len(roads) == 2
-    assert {reason for _, reason in errors} >= {"duplicate roadmap ID", "duplicate roadmap step ID",
-                                                "unknown roadmap step role", "unreadable roadmap step size"}
+    assert {"duplicate roadmap ID", "duplicate roadmap step ID", "unknown roadmap step role"} <= {reason for _, reason in errors}
+    assert any("unreadable roadmap step size" in reason for _, reason in errors)
     assert all(isinstance(line, int) for line, _ in errors)
     loop = _garden().replace("S1.1 | LIB-2", "S1.2 | LIB-2").replace(
         "| - | LIB-1", "| S1.2 | LIB-1")
@@ -581,14 +598,14 @@ def test_u39_u40_u41_u42_proof_correction_replacement_and_shared_ids():
     from lib.learning_records import next_steps, parse_results, parse_roadmaps
     text = _garden().replace("3h | 40-60", "40m | 40-60")
     roads = parse_roadmaps(text)[0]
-    rows = parse_results(_text("- 2031-05-05 | R1/S1.1 R2/S1.1 Trial 7/8 | shown | table"))[0]
+    rows = parse_results(_text("- 2031-05-05 | R1/S1.1, R2/S1.1 Trial 7/8 | shown | table"))[0]
     result = next_steps(roads, _goals(), rows)
     assert ("R1", "S1.2", "after S1.1") not in result.blocked
     assert not any(s.roadmap == "R1" and s.id == "S1.1" for s in result.ready)
     assert not any(s.roadmap == "R2" and s.id == "S1.1" for s in result.ready)
-    rows = parse_results(_text("- 2031-05-05 | R1/S1.1 R2/S1.1 Trial 7/8 | shown | table",
-                               "- 2031-05-06 | R1/S1.1 R2/S1.1 Trial 7/8 | disputed | table"))[0]
-    assert next_steps(roads, _goals(), rows).ready[0].id == "S1.1"
+    rows = parse_results(_text("- 2031-05-05 | R1/S1.1, R2/S1.1 Trial 7/8 | shown | table",
+                               "- 2031-05-06 | R1/S1.1, R2/S1.1 Trial 7/8 | disputed | table"))[0]
+    assert next_steps(roads, _goals(), rows).ready[0].id == "S1.2"
     rows = parse_results(_text("- 2031-05-05 | R1/S1.2 Work | sent | me"))[0]
     assert ("R1", "S1.2", "after S1.1") in next_steps(roads, _goals(), rows).blocked
     rows = parse_results(_text("- 2031-05-05 | R1/S1.1 Skill | shown | me",
@@ -608,7 +625,7 @@ def test_u45_parked_goal_hides_steps_and_names_missing_roadmap_change(tmp_path, 
     goals["G-101"]["status"] = "parked"
     result = next_steps(parse_roadmaps(_garden())[0], goals, [])
     assert result.ready[0].roadmap == "R2"
-    assert "roadmap still active" in result.warnings[0]
+    assert any("roadmap still active" in warning for warning in result.warnings)
     path = tmp_path / "learning.md"
     path.write_text(_garden())
     (tmp_path / "goals.md").write_text("---\ngoals:\n  - id: G-101\n    status: parked\n---\n")
@@ -673,14 +690,14 @@ def test_u28_later_question_does_not_block_current_stage():
 
 def test_u39_u41_amount_correction_and_independent_proof_counts():
     from lib.learning_records import judge_step, latest_amount, parse_results
-    from scripts import learning_records
     rows = ["- 2031-05-05 | Book | partial | me | 40 pages",
             "- 2031-05-06 | Book | partial | me | 60 pages",
             "- 2031-05-07 | Book | partial | me | 60 pages",
             "- 2031-05-08 | Book | partial | me | correction: 55 pages"]
     assert latest_amount(parse_results(_text(*rows))[0], "Book") == 55
-    assert learning_records._new_progress(_text(*rows[:-1]), _text(*rows)) is None
-    assert learning_records._new_progress(_text(rows[-1]), _text(rows[-1].replace("me |", "me; certificate |"))) is None
+    from lib.learning_records import progress_date, result_changes
+    assert progress_date(result_changes(_text(*rows[:-1]), _text(*rows))[0]) is None
+    assert progress_date(result_changes(_text(rows[-1]), _text(rows[-1].replace("me |", "me; certificate |")))[0]) is None
     assert judge_step("75% on each of two sets", [(7, 8), (5, 8)]) == "partial"
     assert judge_step("75% on each of two sets", [(6, 8), (6, 8)]) == "shown"
     assert judge_step("75%", [(7, 8)]) == "shown"
@@ -744,7 +761,10 @@ def test_edit_guidance_wait_on_step_or_dependent(tmp_path, monkeypatch, capsys):
     row = "- 2031-05-05 | R1/S1.1 First | accepted | table"
     assert _guidance_edit(tmp_path, monkeypatch, old, "anchor", "anchor\n" + row) == 0
     out = capsys.readouterr().out
-    assert 'The wait "outside: friend" on R1/S1.2 is over: remove it from After in a second edit.' in out
+    assert 'The wait "outside: friend" on R1/S1.2 is over: remove it from After in a second edit.' not in out
+    row = "- 2031-05-06 | R1/S1.2 Second | shown | table"
+    assert _guidance_edit(tmp_path, monkeypatch, old, "anchor", "anchor\n" + row) == 0
+    assert 'The wait "outside: friend" on R1/S1.2 is over: remove it from After in a second edit.' in capsys.readouterr().out
 
 
 def test_edit_guidance_second_standing_line_and_established_partial(tmp_path, monkeypatch, capsys):
@@ -874,7 +894,7 @@ def test_learning_real_refusals_and_damage_keep_bytes(tmp_path, monkeypatch, cap
         raise state_writer.StateWriteConflict("Catch-up pending")
     monkeypatch.setattr(state_writer, "write", conflict)
     assert learning_records.edit(_edit("anchor", "anchor\n" + NEW)) == 2
-    assert "finish or restart" in capsys.readouterr().out
+    assert "Catch-up pending" in capsys.readouterr().out
     monkeypatch.setattr(state_writer, "write", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
     assert learning_records.edit(_edit("anchor", "anchor\n" + NEW)) == 3
     assert "disk" in capsys.readouterr().out
@@ -887,12 +907,7 @@ def test_learning_real_refusals_and_damage_keep_bytes(tmp_path, monkeypatch, cap
 
 
 def test_learning_guidance_noop_and_dependency_edges():
-    from lib.learning_records import _depends_on, edit_guidance, parse_roadmaps
-    roads = parse_roadmaps(_garden())[0]
-    assert _depends_on(roads, "R1/S1.2", "R1/S1.1")
-    assert not _depends_on(roads, "R1/S1.2", "R1/S1.9")
-    assert not _depends_on(roads, "R9/S1.1", "R1/S1.1")
-    assert not _depends_on(roads, "R1/S1.2", "R1/S1.2", {"R1/S1.2"})
+    from lib.learning_records import edit_guidance
     old = _garden() + "\n" + HEADING + "\n- 2031-05-05 | R1/S1.1 First | shown | me\n"
     new = old + "- 2031-05-06 | R1/S1.1 attempt 2 | shown | me\n"
     assert edit_guidance(old, new) == []
@@ -946,7 +961,7 @@ def _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, c
     draft.write_text(new)
     result = catchup.write(run_id=run["run_id"], target="state/learning.md",
                            expected_revision=catchup._observe(root)[1].get("state/learning.md"), input_path=str(draft))
-    return result["outcome"] == "saved", result.get("reason", ""), path.read_text()
+    return result["outcome"] == "saved", "\n".join([result.get("reason", ""), *result.get("notes", [])]), path.read_text()
 
 
 @pytest.mark.parametrize("surface", ["edit", "catchup"])
@@ -983,19 +998,17 @@ def test_save_03_progress_same_result_and_corrected_number(surface, tmp_path, mo
     old = _text("- 2031-05-05 | Book | partial | me | 40 pages")
     new = old.replace("2031-05-05", "2031-05-06")
     ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
-    assert ok, output
-    if surface == "edit":
-        assert "progress: none (an existing result changed; it is not new progress)" in output
+    assert not ok and "the same result again is not new" in output
     new = old.replace("| me |", "| certificate |")
     ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
     assert ok, output
     if surface == "edit":
-        assert "progress: none (an existing result changed; it is not new progress)" in output
+        assert "progress: none" in output
     new = old.replace("40 pages", "corrected: 55 pages")
     ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
     assert ok, output
     if surface == "edit":
-        assert "progress: none (an existing result changed; it is not new progress)" in output
+        assert "progress: none" in output
 
 
 @pytest.mark.parametrize("surface", ["edit", "catchup"])
@@ -1012,10 +1025,9 @@ def test_save_04_replacement_number_hint(surface, tmp_path, monkeypatch, catchup
     skipped = base.replace("S1.1 | core", "S1.1 | replaced by S1.4", 1).replace(
         "| S2.1 | core", "| S1.4 | core | New | Proof | - | - | 1h | - |\n| S2.1 | core")
     ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base, skipped, capsys)
+    assert ok, output
     if surface == "edit":
-        assert ok and "Next free number in S1 is S1.3" in output
-    else:
-        assert not ok and "Next free number in S1 is S1.3" in output
+        assert "Next free number in S1 is S1.3" in output
 
 
 def test_progress_only_added_lines_and_existing_change_recompute(tmp_path, monkeypatch, capsys):
@@ -1025,14 +1037,14 @@ def test_progress_only_added_lines_and_existing_change_recompute(tmp_path, monke
     first = "- 2031-05-05 | First | shown | me"
     second = "- 2031-05-06 | Second | partial | me"
     path.write_text(_text(first, second))
-    assert learning_records.edit(_edit(second, second.replace("2031-05-06", "2031-05-07"))) == 0
-    assert "progress: none (an existing result changed; it is not new progress)" in capsys.readouterr().out
+    assert learning_records.edit(_edit(second, second.replace("2031-05-06", "2031-05-07"))) == 2
+    assert "the same result again is not new" in capsys.readouterr().out
     path.write_text(_text(first, second))
     assert learning_records.edit(_edit(second, second.replace("partial", "disputed"))) == 0
-    assert "progress: recompute from the newest result that still stands: 2031-05-05" in capsys.readouterr().out
+    assert "progress: use the newest standing result of this Goal" in capsys.readouterr().out
     path.write_text(_text(first, second))
-    assert learning_records.edit(_edit(second, second.replace("2031-05-06", "2031-05-04") + " | corrected")) == 0
-    assert "progress: recompute from the newest result that still stands: 2031-05-05" in capsys.readouterr().out
+    assert learning_records.edit(_edit(second, second.replace("2031-05-06", "2031-05-04") + " | corrected date")) == 0
+    assert "progress: none" in capsys.readouterr().out
     path.write_text(_text(first))
     assert learning_records.edit(_edit(first, first + "\n" + second)) == 0
     assert "progress: 2031-05-06" in capsys.readouterr().out
@@ -1058,14 +1070,14 @@ def test_final_save_corrections_table(surface, tmp_path, monkeypatch, catchup_wo
         ("changed-subject-unfixed", old_result, _text("- 2031-05-05 | R2/S1.1 Trial | partial | me"), False, "established result"),
         ("older-corrected", _text("- 2031-05-04 | Older | partial | me | corrected", "- 2031-05-05 | R1/S1.1 Trial | shown | me"),
             _text("- 2031-05-04 | Older | partial | me | corrected"), False, "established result"),
-        ("new-date-standing", old_result, _text("- 2031-05-06 | R1/S1.1 Trial | shown | me"), False, "established result"),
+        ("new-date-standing", old_result, _text("- 2031-05-06 | R1/S1.1 Trial | shown | me"), False, "the same result again is not new"),
         ("same-date-source", old_result, _text("- 2031-05-05 | R1/S1.1 Trial | shown | certificate"), True, None),
         ("same-date-note", old_result, _text("- 2031-05-05 | R1/S1.1 Trial | shown | me | extended"), True, None),
         ("disputed", old_result, _text("- 2031-05-05 | R1/S1.1 Trial | disputed | me"), True, None),
         ("word-newer", _text("- 2031-05-05 | Trial | partial | me"), _text("- 2031-05-06 | Trial | shown | me"), True, "progress: 2031-05-06"),
         ("note-newer", _text("- 2031-05-05 | Trial | partial | me | 40 pages"), _text("- 2031-05-06 | Trial | partial | me | 55 pages"), True, "progress: 2031-05-06"),
-        ("date-only", _text("- 2031-05-05 | Trial | partial | me"), _text("- 2031-05-06 | Trial | partial | me"), True, "progress: none"),
-        ("restore-disputed", _text("- 2031-05-05 | Trial | disputed | me"), _text("- 2031-05-06 | Trial | shown | me"), True, "progress: recompute from the newest result that still stands: 2031-05-06"),
+        ("date-only", _text("- 2031-05-05 | Trial | partial | me"), _text("- 2031-05-06 | Trial | partial | me"), False, "the same result again is not new"),
+        ("restore-disputed", _text("- 2031-05-05 | Trial | disputed | me"), _text("- 2031-05-06 | Trial | shown | me"), True, "progress: use the newest standing result of this Goal"),
     ]
     for name, old, new, expected, phrase in cases:
         ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
@@ -1118,6 +1130,396 @@ def test_replaced_prerequisites_are_not_loop_edges():
         "| - | LIB-1", "| S1.2 | LIB-1").replace(
         "| S1.3 | optional", "| S1.4 | core | New | Proof | - | - | 1h | - |\n| S1.3 | optional")
     assert not any("loop" in reason for _, reason in parse_roadmaps(text)[1])
+
+
+def _gap_review(old, new, goals_text=None, library_text=None):
+    from lib.learning_records import review_learning_change
+    return review_learning_change(old, new, goals_text=goals_text, library_text=library_text)
+
+
+def test_g2_step_ids_are_qualified_and_exist():
+    base = _garden() + "\n" + HEADING + "\n"
+    for subject, phrase in (("S1.1 Trial", "write R1/S1.1"), ("R1/S1.1, S1.2 Trial", "write R1/S1.2"),
+                            ("R1/S9.9 Trial", "R1/S1.1"), ("R7/S1.1 Trial", "no R7"),
+                            ("Plain trial", "shown needs its step")):
+        errors, _ = _gap_review(base, base + f"- 2031-05-05 | {subject} | shown | me\n")
+        assert any(phrase in error for error in errors), (subject, errors)
+    errors, _ = _gap_review(base, base + "- 2031-05-05 | R1/S1.10 Trial | shown | me\n")
+    assert errors
+
+
+def test_g3_finish_ids_titles_and_missing_library():
+    base = HEADING + "\n"
+    library = "## Items\n| ID | Kind | Title | By | Topic | Status |\n| LIB-1 | book | Seed Guide | Me | soil | - |\n"
+    errors, _ = _gap_review(base, base + "- 2031-05-05 | Seed Guide | finished | me\n", library_text=library)
+    assert any("LIB-1 | finished | me | Seed Guide" in error for error in errors)
+    for subject, note, phrase in (("LIB-1 ch. 4", "Seed Guide", "write LIB-1 alone"), ("LIB-1", "", "put the title in the note"),
+                                  ("LIB-11", "Unknown", "write the title instead")):
+        errors, _ = _gap_review(base, base + f"- 2031-05-05 | {subject} | finished | me | {note}\n", library_text=library)
+        assert any(phrase in error for error in errors)
+    assert not _gap_review(base, base + "- 2031-05-05 | Seed Guide | finished | me\n")[0]
+    old = base + "- 2031-05-05 | Seed Guide | finished | me | Late\n"
+    _, notes = _gap_review(old, old, library_text=library)
+    assert any("- 2031-05-05 | LIB-1 | finished | me | Seed Guide; Late; corrected" in note for note in notes)
+
+
+def test_g4_missing_and_unavailable_goals_are_distinct():
+    from lib.learning_records import next_steps, parse_roadmaps
+    roads = parse_roadmaps(_garden())[0]
+    assert any("no roadmap" in note for note in next_steps([], {}, []).warnings)
+    assert any("no active stage" in note for note in next_steps(roads, {"G-101": {"status": "parked"}, "G-102": {"status": "parked"}}, []).warnings)
+    assert any("R1/S1 names G-101" in note for note in next_steps(roads, {}, []).warnings)
+    assert not any("no active stage" in note for note in next_steps(roads, {}, []).warnings)
+
+
+def test_g5_review_returns_skipped_number_note_and_progress():
+    old = _garden()
+    new = old.replace("S1.1 | core", "S1.1 | replaced by S1.5", 1).replace(
+        "| S2.1 | core", "| S1.5 | core | Five | Proof | - | - | 1h | - |\n| S2.1 | core")
+    errors, notes = _gap_review(old, new)
+    assert not any("Next free number" in error for error in errors)
+    assert any("Next free number" in note for note in notes)
+    assert any("progress:" in note for note in notes)
+
+
+def test_g15_unread_roadmap_lines_and_duplicate_fields():
+    from lib.learning_records import parse_roadmaps
+    old = _garden()
+    for line in ("- Stop: never", "#### R1", "- Review: 2031-06-11", "- Stop if:"):
+        new = old.replace("### R2", line + "\n### R2")
+        errors, _ = _gap_review(old, new)
+        assert errors, line
+    assert any("unreadable" in reason for _, reason in parse_roadmaps(old.replace("### R2", "- Stop: never\n### R2"))[1])
+
+
+def test_g16_forms_and_limit_are_actionable():
+    from lib.learning_records import parse_roadmaps, parse_time
+    _, errors = parse_roadmaps(_garden().replace("3h | 40-60", "1.5h | 40-60"))
+    assert any("90m, 3h or 3-4h" in reason for _, reason in errors)
+    _, errors = parse_time("## Time and money\n- Limit: broken\n")
+    assert any("Limit:" in reason for _, reason in errors)
+    _, errors = parse_roadmaps(_garden().replace("40-60 EUR est", "1,000 EUR est"))
+    assert any("no thousands separator" in reason for _, reason in errors)
+
+
+def test_g18_busy_lock_is_refused_before_write(tmp_path, monkeypatch, capsys):
+    from scripts import learning_records
+    from catchup_core.session_lock import SessionBusy
+    path = tmp_path / "learning.md"
+    path.write_text(_text("anchor"))
+    monkeypatch.setattr(learning_records, "_target", lambda: path)
+    def busy(*args, **kwargs):
+        raise SessionBusy("busy")
+    monkeypatch.setattr(learning_records, "session_lock", busy)
+    assert learning_records.edit(_edit("anchor", "anchor\nnew")) == 2
+    assert "nothing was written" in capsys.readouterr().out
+
+
+def test_g20_finish_line_is_protected_by_any_result():
+    base = _garden() + "\n" + HEADING + "\n"
+    old = base + "- 2031-05-05 | R1/S1.1 Trial | partial | me\n"
+    for change in (("Two samples compared", "Two samples"), ("Table with both times", "Table")):
+        errors, _ = _gap_review(old, old.replace(*change))
+        assert any("add a new step" in error and "S1.4" in error for error in errors)
+
+
+def test_g21_only_waiting_step_ends_outside_wait():
+    old = _garden().replace("S1.1 | LIB-2", "S1.1, outside: friend | LIB-2") + "\n" + HEADING + "\n"
+    new = old + "- 2031-05-05 | R1/S1.1 Trial | shown | me\n"
+    assert not any("wait" in note for note in _gap_review(old, new)[1])
+    new = old + "- 2031-05-05 | R1/S1.2 Trial | shown | me\n"
+    assert any("outside: friend" in note for note in _gap_review(old, new)[1])
+
+
+def test_g14_unusable_resources_stay_visible_without_using_offer_slots():
+    from lib.learning_records import next_steps, parse_roadmaps
+    roads = parse_roadmaps(_garden())[0]
+    library = """## Items
+| ID | Kind | Title | By | Topic | Status |
+| LIB-1 | book | One | Me | soil | - |
+| LIB-2 | book | Two | Me | soil | - |
+## Copies
+| Item | Form | Place | Got | Access | Checked |
+| LIB-1 | print | shelf | bought | lent | 2031-05-01 |
+| LIB-2 | e-book | shelf | bought | unknown | 2031-05-01 |
+"""
+    result = next_steps(roads, _goals(), [], today=date(2031, 5, 5), library=library)
+    assert any("no open copy recorded: LIB-1 (lent)" in warning for warning in result.warnings)
+    assert any("access not confirmed: LIB-2" in warning for warning in result.warnings)
+    assert not any(step.roadmap == "R1" and step.id == "S1.1" for step in result.ready)
+
+
+def test_gap_review_unreadable_goals_and_pairing_edges(monkeypatch):
+    from lib import learning_records
+    from lib.learning_records import result_changes
+    old = _text("- 2031-05-05 | B | partial | me", "- 2031-05-06 | A | shown | me")
+    new = _text("- 2031-05-07 | C | partial | me | corrected", "- 2031-05-05 | B | partial | me")
+    assert result_changes(old, new)[1]
+    monkeypatch.setattr(learning_records, "edit_guidance", lambda *a: (_ for _ in ()).throw(RuntimeError("notes failed")))
+    assert any("notes failed" in note for note in _gap_review("", "", goals_text="bad")[1])
+
+
+def test_g2_g3_remaining_refusal_shapes():
+    base = _garden() + "\n" + HEADING + "\n"
+    errors, _ = _gap_review(base, base + "- 2031-05-05 | S9.9 Trial | shown | me\n")
+    assert any("no roadmap has this step" in error for error in errors)
+    library = "## Items\n| ID | Kind | Title | By | Topic | Status |\n| LIB-1 | book | Same | A | soil | - |\n| LIB-2 | book | Same | B | soil | - |\n"
+    errors, _ = _gap_review(HEADING + "\n", HEADING + "\n- 2031-05-05 | Same | finished | me\n", library_text=library)
+    assert any("choose which item" in error for error in errors)
+
+
+def test_g18_cleanup_failure_stays_saved_and_prewrite_handoff_refuses(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+    from scripts import learning_records
+    from catchup_core.session_lock import SessionBusy
+    path = tmp_path / "learning.md"
+    path.write_text(_text("anchor"))
+    monkeypatch.setattr(learning_records, "_target", lambda: path)
+    @contextmanager
+    def broken(*args, **kwargs):
+        yield
+        raise SessionBusy("release failed")
+    monkeypatch.setattr(learning_records, "session_lock", broken)
+    assert learning_records.edit(_edit("anchor", "anchor\nnew")) == 0
+    assert "saved: cleanup failed" in capsys.readouterr().out
+    monkeypatch.setattr(learning_records, "_pending", lambda: (_ for _ in ()).throw(OSError("handoff unreadable")))
+    assert learning_records.edit(_edit("anchor", "anchor\nother")) == 2
+    assert "nothing was written" in capsys.readouterr().out
+
+
+def test_g4_g14_g16_cli_remaining_output_paths(tmp_path, monkeypatch, capsys):
+    from scripts import learning_records
+    path = tmp_path / "learning.md"
+    monkeypatch.setattr(learning_records, "_target", lambda: path)
+    path.write_text("## Roadmaps\n### R1 | Empty | active | 1\n- Stage S1: Empty | G-101\n")
+    (tmp_path / "goals.md").write_text("---\ngoals:\n - id: G-101\n   status: active\n---\n")
+    assert learning_records.main(["next"]) == 0
+    assert "ready: none" in capsys.readouterr().out
+    path.write_text(_garden().replace("- Limit: 100 EUR | R1\n", ""))
+    assert learning_records.main(["cost", "R1"]) == 0
+    assert "add under ## Time and money: - Limit: 100 EUR | R1" in capsys.readouterr().out
+    (tmp_path / "learning_library.md").write_text("## Items\n| ID | Kind | Title | By | Topic | Status |\n| LIB-1 | book | One | Me | soil | - |\n## Copies\n| Item | Form | Place | Got | Access | Checked |\n| LIB-1 | print | shelf | bought | lent | 2031-05-01 |\n")
+    assert learning_records.main(["week", "--from", "2031-05-05", "--to", "2031-05-07"]) == 0
+    assert "no open copy recorded: LIB-1 (lent)" in capsys.readouterr().out
+    path.write_bytes(b"x" * (2 * 1024 * 1024 + 1))
+    assert learning_records.main(["check"]) == 0
+    assert "passes 2 MiB" in capsys.readouterr().out
+
+
+def test_fix1_bare_step_lists_every_roadmap():
+    base = _garden() + "\n" + HEADING + "\n"
+    errors, _ = _gap_review(base, base + "- 2031-05-05 | R1/S1.1, S1.1 Trial | shown | me\n")
+    assert any("write R1/S1.1" in error and "R1, R2" in error for error in errors)
+
+
+def test_fix2_finished_library_prefix_is_exact_only():
+    base = HEADING + "\n"
+    for subject in ("LIB-1: Seed Guide", "LIB-1, LIB-2"):
+        errors, _ = _gap_review(base, base + f"- 2031-05-05 | {subject} | finished | me | note\n")
+        assert any("write LIB-1 alone" in error for error in errors)
+
+
+def test_fix3_optional_helper_files_never_block_unrelated_edit(tmp_path, monkeypatch, capsys):
+    from scripts import learning_records
+    path = tmp_path / "learning.md"
+    path.write_text(_text("anchor"))
+    (tmp_path / "goals.md").write_bytes(b"\xff")
+    (tmp_path / "learning_library.md").write_bytes(b"\xff")
+    monkeypatch.setattr(learning_records, "_target", lambda: path)
+    assert learning_records._optional_text(tmp_path / "goals.md") is None
+    assert learning_records.main(["next"]) == 0
+    assert "Goals are unavailable" in capsys.readouterr().out
+    assert learning_records.main(["check"]) == 0
+    capsys.readouterr()
+    assert learning_records.edit(_edit("anchor", "anchor\nordinary")) == 0
+    assert "saved" in capsys.readouterr().out
+
+
+def test_fix4_refusals_have_no_success_notes_but_old_faults_remain():
+    old = _garden().replace("S1.1 | LIB-2", "S9.1 | LIB-2") + "\n" + HEADING + "\n"
+    new = old + "- 2031-05-05 | R7/S1.1 Trial | shown | me\n"
+    errors, notes = _gap_review(old, new)
+    assert errors and not any(note.startswith("progress:") for note in notes)
+    assert any("existing line" in note for note in notes)
+
+
+def test_fix5_unread_markers_and_history_dates_never_echo_row_text():
+    old = _garden()
+    for line in ("-Stop: never", "- 2031-02-30 | Changed | bad"):
+        new = old.replace("### R2", line + "\n### R2")
+        errors, _ = _gap_review(old, new)
+        assert errors and all("never" not in error and "bad" not in error for error in errors)
+
+
+def test_fix6_limit_example_uses_roadmap_currency():
+    from lib.learning_records import parse_time
+    text = _garden().replace("EUR", "USD") + "\n- Limit: broken | R1\n"
+    _, errors = parse_time(text)
+    assert any("100 USD | R1" in reason for _, reason in errors)
+
+
+def test_fix7_wait_note_requires_transition_to_met():
+    old = _garden().replace("S1.1 | LIB-2", "S1.1, outside: friend | LIB-2") + "\n" + HEADING + "\n"
+    old += "- 2031-05-06 | R1/S1.2 Trial | disputed | me\n"
+    new = old + "- 2031-05-05 | R1/S1.2 Trial | shown | me\n"
+    assert not any("wait" in note for note in _gap_review(old, new)[1])
+
+
+@pytest.mark.parametrize("surface", ["edit", "catchup"])
+def test_small_date_rules_and_shared_step_note(surface, tmp_path, monkeypatch, catchup_workspace, capsys):
+    old = _text("- 2031-05-05 | Trial | partial | me | 40 pages")
+    cases = [
+        (old.replace("2031-05-05", "2031-05-06"), False, 'the same result again is not new: keep the first date. If the first date was wrong, write "corrected date" in the note'),
+        (old.replace("| me |", "| me 2031-05-06 |"), True, None),
+        (old.replace("2031-05-05", "2031-05-06").replace("40 pages", "corrected: 55 pages"), False, "corrected date"),
+        (old.replace("2031-05-05", "2031-05-06").replace("40 pages", "corrected date: 40 pages"), True, "progress: none"),
+        (old.replace("2031-05-05", "2031-05-06").replace("40 pages", "55 pages"), True, "progress: 2031-05-06"),
+        (old.replace("| me |", "| me; certificate |"), True, None),
+        (old.replace("| me |", "| me 2031-04-03; certificate |"), True, None),
+    ]
+    for new, expected, phrase in cases:
+        ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
+        assert ok is expected, output
+        if phrase and (surface == "edit" or not phrase.startswith("progress:")):
+            assert phrase in output
+    for note in ("corrected", "corrected date"):
+        prior = old.replace("40 pages", note)
+        newer = prior.replace("2031-05-05", "2031-05-06")
+        ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, prior, newer, capsys)
+        assert ok, output
+    base = _garden() + "\n" + HEADING + "\n"
+    for word in ("shown", "accepted", "partial", "finished"):
+        new = base + f"- 2031-05-05 | R1/S1.1, R2/S1.1 Trial | {word} | me" + (
+            " | both named\n" if word in {"shown", "accepted"} else "\n")
+        ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base, new, capsys)
+        assert ok, output
+        if surface == "edit":
+            assert "This now counts" not in output
+    old = base + "- 2031-05-05 | R1/S1.1, R2/S1.1 Trial | partial | me\n"
+    new = old.replace("| partial | me", "| shown | me | both named")
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
+    assert ok, output
+    if surface == "edit":
+        assert "This now counts" not in output
+    new = base + "- 2031-05-05 | Plain | shown | me\n"
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base, new, capsys)
+    assert not ok and "If more than one step fits, ask which." in output
+
+
+@pytest.mark.parametrize("surface", ["edit", "catchup"])
+def test_progress_ignores_corrected_already_in_old_note(surface, tmp_path, monkeypatch, catchup_workspace, capsys):
+    old = _text("- 2031-05-05 | Trial | partial | me | corrected: 40 pages")
+    new = _text("- 2031-05-06 | Trial | partial | me | corrected: 55 pages")
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
+    assert ok, output
+    if surface == "edit":
+        assert "progress: 2031-05-06" in output
+
+
+@pytest.mark.parametrize("surface", ["edit", "catchup"])
+def test_last_fix_step_separators_and_cross_roadmap_confirmation(surface, tmp_path, monkeypatch, catchup_workspace, capsys):
+    base = _garden() + "\n" + HEADING + "\n"
+    for subject in ("R1/S1.1 R2/S1.1 Trial", "R1/S1.1 S1.2 Trial", "R1/S1.1 and R2/S1.1 Trial"):
+        ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base,
+                                       base + f"- 2031-05-05 | {subject} | shown | me\n", capsys)
+        assert not ok and "separate step IDs with a comma: R1/S1.1, R2/S1.1" in output
+    new = base + "- 2031-05-05 | R1/S1.1, R2/S1.1 Trial | shown | me\n"
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base, new, capsys)
+    assert not ok and 'Did the owner name both steps? If yes, write "both named" in the note. If not, save nothing and ask which one is meant.' in output
+    ok, _, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base, new.replace("| me\n", "| me | both named\n"), capsys)
+    assert ok
+    separate = base + "- 2031-05-05 | R1/S1.1 Trial | shown | me\n- 2031-05-05 | R2/S1.1 Trial | shown | me\n"
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base, separate, capsys)
+    assert not ok and "Did the owner name both steps?" in output
+
+
+def test_last_fix_goal_progress_commands_and_finished_goals():
+    from lib.learning_records import review_learning_change
+    base = _garden() + "\n" + HEADING + "\n"
+    goals = "---\ngoals:\n - id: G-101\n   status: active\n   last_progress: 2031-04-01\n - id: G-102\n   status: active\n   last_progress: 2031-04-02\n---\n"
+    new = base + "- 2031-04-03 | R1/S1.1 Trial | shown | me\n- 2031-04-04 | R2/S1.1 Trial | accepted | me\n"
+    _, notes = review_learning_change(base, new, goals_text=goals, catchup=False)
+    assert "run now: python scripts/goals_writer.py --update G-101 --last-progress 2031-04-03" in notes
+    assert "run now: python scripts/goals_writer.py --update G-102 --last-progress 2031-04-04" in notes
+    _, notes = review_learning_change(base, new, goals_text=goals, catchup=True)
+    assert "set last_progress of G-101 to 2031-04-03 in state/goals.md now" in notes
+    old = base + "- 2031-04-03 | R1/S1.1 Trial | shown | me\n"
+    disputed = old.replace("| shown |", "| disputed |")
+    _, notes = review_learning_change(old, disputed, goals_text=goals, catchup=False)
+    assert "G-101 has no standing result: ask the owner about last_progress" in notes
+    finished = goals.replace("status: active", "status: done", 1)
+    _, notes = review_learning_change(base, new, goals_text=finished, catchup=False)
+    assert not any("G-101" in note for note in notes)
+    mixed = base + "- 2031-04-03 | R1/S1.1 Trial | shown | me\n- 2031-04-05 | Plain | partial | me\n"
+    _, notes = review_learning_change(base, mixed, goals_text=goals, catchup=False)
+    assert "progress: 2031-04-05" in notes
+    unknown = base + "- unknown | R1/S1.1 Trial | shown | me\n"
+    _, notes = review_learning_change(base, unknown, goals_text=goals, catchup=False)
+    assert not any("last_progress" in note for note in notes)
+
+
+def test_last_fix_busy_lock_message(tmp_path, monkeypatch, capsys):
+    from scripts import learning_records
+    from catchup_core.session_lock import SessionBusy
+    path = tmp_path / "learning.md"
+    path.write_text(_text("anchor"))
+    monkeypatch.setattr(learning_records, "_target", lambda: path)
+    def busy(*args, **kwargs):
+        raise SessionBusy("busy")
+    monkeypatch.setattr(learning_records, "session_lock", busy)
+    assert learning_records.edit(_edit("anchor", "anchor\nnew")) == 2
+    assert "another Artha save is running; nothing was written; run the same command again" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("surface", ["edit", "catchup"])
+def test_last_corrections_table(surface, tmp_path, monkeypatch, catchup_workspace, capsys):
+    from lib.learning_records import review_learning_change
+    base = _garden() + "\n" + HEADING + "\n"
+    goals = "---\ngoals:\n - id: G-101\n   status: active\n   last_progress: 2031-04-10\n - id: G-102\n   status: active\n   last_progress: 2031-04-10\n---\n"
+    old = base + "- 2031-04-05 | R1/S1.1 Trial | shown | me\n"
+    for new, expected in (
+        (old + "- 2031-04-06 | R1/S1.2 New | shown | me\n", False),
+        (old.replace("2031-04-05", "2031-04-04").replace("| me\n", "| me | corrected date\n"), True),
+        (old.replace("| shown |", "| disputed |"), True),
+    ):
+        _, notes = review_learning_change(old, new, goals_text=goals, catchup=False)
+        assert any("G-101" in note for note in notes) is expected, (new, notes)
+    old = base + "- 2031-04-05 | R1/S1.1 Trial | shown | me\n- 2031-04-06 | R1/S1.1 Trial | disputed | me\n"
+    _, notes = review_learning_change(base, old, goals_text=goals, catchup=False)
+    assert not any("G-101" in note for note in notes)
+    from lib.learning_records import _goal_standing, _met, parse_results, parse_roadmaps
+    roads = parse_roadmaps(old)[0]
+    rows = parse_results(old)[0]
+    assert _goal_standing("G-101", roads, rows) == date(2031, 4, 5)
+    assert _met("R1", roads[0].steps[0], rows, roads)
+    for subject in ("R1/S1.1; R2/S1.1 Trial", "R1/S1.1 and R2/S1.1 Trial",
+                    "R1/S1.1, and R2/S1.1 Trial", "R1/S1.1 Trial R2/S1.1"):
+        ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, base,
+                                       base + f"- 2031-04-05 | {subject} | shown | me\n", capsys)
+        assert not ok and "separate step IDs with a comma: R1/S1.1, R2/S1.1" in output
+    old = base + "- 2031-04-05 | R1/S1.1 Trial | shown | me\n"
+    new = old + "- 2031-04-05 | R2/S1.1 Trial | shown | me\n"
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
+    assert not ok and "Did the owner name both steps?" in output
+
+
+@pytest.mark.parametrize("surface", ["edit", "catchup"])
+def test_relinked_proof_counts_only_new_rows_and_updates_both_goals(surface, tmp_path, monkeypatch, catchup_workspace, capsys):
+    base = _garden() + "\n" + HEADING + "\n"
+    old = base + "- 2031-04-05 | R1/S1.1 Trial | shown | me\n"
+    new = base + "- 2031-04-05 | R2/S1.1 Trial | shown | me | corrected\n"
+    goals = "---\ngoals:\n - id: G-101\n   status: active\n   last_progress: 2031-04-01\n - id: G-102\n   status: active\n   last_progress: 2031-04-02\n---\n"
+    root = tmp_path if surface == "edit" else catchup_workspace[0] / "state"
+    (root / "goals.md").write_text(goals)
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
+    assert ok, output
+    assert "Did the owner name both steps?" not in output
+    assert "G-101 has no standing result: ask the owner about last_progress" in output
+    assert ("set last_progress of G-102 to 2031-04-05 in state/goals.md now" if surface == "catchup" else
+            "run now: python scripts/goals_writer.py --update G-102 --last-progress 2031-04-05") in output
+    new = base + "- 2031-04-05 | R1/S1.1, R2/S1.1 Trial | shown | me\n"
+    ok, output, _ = _save_surface(surface, tmp_path, monkeypatch, catchup_workspace, old, new, capsys)
+    assert not ok and "Did the owner name both steps?" in output
 
 
 def _review_plan(text):

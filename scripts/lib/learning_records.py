@@ -154,10 +154,218 @@ def result_changes(old: str, new: str):
     return added, changed, removed, new_rows
 
 
+def review_learning_change(old: str, new: str, *, goals_text: str | None = None,
+                           library_text: str | None = None, catchup: bool = True) -> tuple[list[str], list[str]]:
+    raw_errors = check_learning_change(old, new)
+    errors = [*raw_errors, *_result_rules(old, new, library_text)]
+    errors = list(dict.fromkeys(errors))
+    added, changed, removed, rows = result_changes(old, new)
+    roads = parse_roadmaps(new)[0]
+    old_roads = parse_roadmaps(old)[0]
+    old_rows = parse_results(old)[0]
+    groups = {}
+    for previous, row in [(None, row) for row in added] + changed:
+        if row.word not in {"shown", "accepted"}:
+            continue
+        refs = list(dict.fromkeys(ref for ref in _leading_ids(row.subject) if "/" in ref))
+        if not refs:
+            continue
+        if previous and previous.word in {"shown", "accepted"} and _named_steps(previous, old_roads) == set(refs):
+            continue
+        for ref in refs:
+            rid, sid = ref.split("/")
+            road = next((road for road in roads if road.id == rid), None)
+            step = next((step for step in road.steps if step.id == sid), None) if road else None
+            if not step or not _met(rid, step, rows, roads):
+                continue
+            remaining = _remaining_subject(row.subject)
+            groups.setdefault((row.date, remaining), []).append((rid, ref, row))
+    for group in groups.values():
+        key = (group[0][2].date, _remaining_subject(group[0][2].subject))
+        for existing in rows:
+            if existing.word not in {"shown", "accepted"} or (existing.date, _remaining_subject(existing.subject)) != key:
+                continue
+            for ref in _named_steps(existing, old_roads):
+                rid = ref.split("/")[0]
+                if not any(existing_ref == ref and row.raw == existing.raw for _, existing_ref, row in group):
+                    group.append((rid, ref, existing))
+        owners = list(dict.fromkeys(rid for rid, _, _ in group))
+        if len(owners) >= 2 and not any(re.search(r"\bboth named\b", row.note, re.I) for _, _, row in group):
+            errors.append(f'line {group[0][2].line}: Did the owner name both steps? If yes, write "both named" in the note. If not, save nothing and ask which one is meant.')
+    for previous, row in changed:
+        if previous.subject != row.subject:
+            continue
+        corrected = re.search(r"\bcorrected\b", row.note, re.I)
+        old_corrected = re.search(r"\bcorrected\b", previous.note, re.I)
+        corrected_date = re.search(r"\bcorrected date\b", row.note, re.I)
+        if row.date != previous.date and corrected and not old_corrected and not corrected_date:
+            errors.append(f'line {row.line}: a corrected number keeps the date of the original result; write "corrected date" if the date itself was wrong')
+        if row.date != previous.date and row.word == previous.word and row.note == previous.note and not old_corrected:
+            errors.append(f'line {row.line}: the same result again is not new: keep the first date. If the first date was wrong, write "corrected date" in the note')
+    for error in list(errors):
+        if re.fullmatch(r"line \d+: Next free number in S\d+ is S\d+\.\d+", error):
+            errors.remove(error)
+    old_faults = _older_faults(old, new)
+    if errors:
+        return errors, old_faults
+    try:
+        notes = edit_guidance(old, new)
+    except (OSError, ValueError, RuntimeError) as exc:
+        notes = [f"notes failed: {exc}"]
+    notes.extend(old_faults)
+    for error in raw_errors:
+        if re.fullmatch(r"line \d+: Next free number in S\d+ is S\d+\.\d+", error):
+            notes.append(error.split(": ", 1)[1])
+    goals = read_goals(goals_text) if goals_text is not None else None
+    affected = _affected_goals([*added, *(row for _, row in changed)], roads, goals)
+    forced = _affected_goals(removed, old_roads, goals)
+    for previous, row in changed:
+        if previous.word == "disputed" or row.word == "disputed" or re.search(r"\bcorrected\b", previous.note, re.I) or re.search(r"\bcorrected\b", row.note, re.I):
+            forced.extend(_affected_goals([previous], old_roads, goals))
+            forced.extend(_affected_goals([row], roads, goals))
+        if _named_steps(previous, old_roads) != _named_steps(row, roads):
+            forced.extend(_affected_goals([previous], old_roads, goals))
+            forced.extend(_affected_goals([row], roads, goals))
+    forced = list(dict.fromkeys(forced))
+    affected = list(dict.fromkeys([*affected, *forced]))
+    if affected:
+        for goal_id in affected:
+            standing = _goal_standing(goal_id, roads, rows)
+            if standing is None:
+                if goal_id in forced or any(row.word == "disputed" and goal_id in _affected_goals([row], roads, goals) for row in [*added, *(row for _, row in changed)]):
+                    notes.append(f"{goal_id} has no standing result: ask the owner about last_progress")
+                continue
+            last = _day(str(goals[goal_id].get("last_progress")))
+            if standing != last and (goal_id in forced or last is None or standing > last):
+                if catchup:
+                    notes.append(f"set last_progress of {goal_id} to {standing} in state/goals.md now")
+                else:
+                    notes.append(f"run now: python scripts/goals_writer.py --update {goal_id} --last-progress {standing}")
+    plain_added = [row for row in added if not _named_steps(row, roads)]
+    plain_changed = [(previous, row) for previous, row in changed if not _named_steps(row, roads)]
+    if goals is not None and any(_named_steps(row, roads) for row in [*added, *(row for _, row in changed)]):
+        if not plain_added and not plain_changed:
+            pass
+        else:
+            _progress_notes(notes, plain_added, plain_changed)
+    elif any((row.word == "disputed") != (previous.word == "disputed") for previous, row in changed):
+        notes.append("progress: use the newest standing result of this Goal")
+    elif any(re.search(r"\bcorrected\b", row.note, re.I) and not re.search(r"\bcorrected\b", previous.note, re.I)
+             for previous, row in changed):
+        notes.append("progress: none")
+    else:
+        newer = [row for previous, row in changed if row.date and previous.date and row.date > previous.date
+                 and (row.word != previous.word or row.note != previous.note)
+                 and not (re.search(r"\bcorrected\b", row.note, re.I) and not re.search(r"\bcorrected\b", previous.note, re.I))
+                 and row.word != "disputed"]
+        progress = max((day for day in (progress_date(added), max((row.date for row in newer if row.date), default=None))
+                        if day is not None), default=None)
+        if progress:
+            notes.append(f"progress: {progress}")
+        elif changed or removed:
+            notes.append("progress: none (an existing result changed; it is not new progress)")
+        else:
+            notes.append("progress: none")
+    if goals_text is not None:
+        if goals is None:
+            notes.append("Goals are unavailable")
+        else:
+            for road in roads:
+                for stage in road.stages:
+                    if stage.goal_id and stage.goal_id not in goals:
+                        notes.append(f"{road.id}/{stage.id} names {stage.goal_id}")
+    for road in roads:
+        if road.status == "active":
+            if not road.stop_if:
+                notes.append(f"{road.id}: Stop if is missing")
+            if not road.review_date:
+                notes.append(f"{road.id}: Review is missing")
+    for row in [*added, *(row for _, row in changed)]:
+        if row.word == "finished":
+            for ref in _named_steps(row, roads):
+                rid, sid = ref.split("/")
+                road = next((r for r in roads if r.id == rid), None)
+                step = next((s for s in road.steps if s.id == sid), None) if road else None
+                if step and not _met(rid, step, parse_results(new)[0], roads):
+                    notes.append(f'{ref} is still open: "finished" does not prove a step. If its proof is met, change the word to shown, or to accepted if someone else decides')
+    if library_text:
+        index = _library_index(library_text)
+        for row in parse_results(new)[0]:
+            if row.word != "finished" or re.fullmatch(r"LIB-\d+", row.subject):
+                continue
+            for key, value in index.items():
+                if str(value[1]).strip().casefold() == row.subject.strip().casefold():
+                    note = row.subject + (f"; {row.note}" if row.note else "")
+                    if not re.search(r"\bcorrected\b", note, re.I):
+                        note += "; corrected"
+                    notes.append(f"- {row.date or 'unknown'} | {key} | finished | {row.source} | {note}")
+    return errors, list(dict.fromkeys(notes))
+
+
+def _remaining_subject(subject: str) -> str:
+    refs = _leading_ids(subject)
+    for ref in refs:
+        subject = re.sub(r"^\s*" + re.escape(ref) + r"\s*,?\s*", "", subject, count=1)
+    return " ".join(subject.split()).casefold()
+
+
+def _affected_goals(rows: list[Result], roads: list[Roadmap], goals: dict | None) -> list[str]:
+    if not goals:
+        return []
+    result = []
+    for row in rows:
+        for ref in _named_steps(row, roads):
+            rid, sid = ref.split("/")
+            road = next((road for road in roads if road.id == rid), None)
+            stage = next((stage for stage in road.stages if stage.id == sid.split(".")[0]), None) if road else None
+            if stage and stage.goal_id and goals.get(stage.goal_id, {}).get("status") == "active" and stage.goal_id not in result:
+                result.append(stage.goal_id)
+    return result
+
+
+def _goal_standing(goal_id: str, roads: list[Roadmap], rows: list[Result]) -> date | None:
+    keys = {f"{road.id}/{step.id}" for road in roads for stage in road.stages if stage.goal_id == goal_id
+            for step in road.steps if step.id.split(".")[0] == stage.id}
+    return max((row.date for row in rows if row.word != "disputed" and row.date and keys & _named_steps(row, roads)), default=None)
+
+
+def _progress_notes(notes: list[str], added: list[Result], changed: list[tuple[Result, Result]]) -> None:
+    newer = [row for previous, row in changed if row.date and previous.date and row.date > previous.date
+             and (row.word != previous.word or row.note != previous.note)
+             and not (re.search(r"\bcorrected\b", row.note, re.I) and not re.search(r"\bcorrected\b", previous.note, re.I))
+             and row.word != "disputed"]
+    progress = max((day for day in (progress_date(added), max((row.date for row in newer if row.date), default=None))
+                    if day is not None), default=None)
+    if progress:
+        notes.append(f"progress: {progress}")
+    elif changed:
+        notes.append("progress: none (an existing result changed; it is not new progress)")
+    else:
+        notes.append("progress: none")
+
+
+def _older_faults(old: str, new: str) -> list[str]:
+    old_rows, new_rows = _lines(old), _lines(new)
+    old_faults = roadmap_check(old)
+    new_faults = roadmap_check(new)
+    notes = []
+    for line, reason in old_faults:
+        raw = _raw(old_rows[line - 1]).strip()
+        for new_line, new_reason in new_faults:
+            if reason != new_reason:
+                continue
+            new_raw = _raw(new_rows[new_line - 1]).strip()
+            if raw == new_raw or reason != "unreadable roadmap line" and raw.split("|", 1)[0] == new_raw.split("|", 1)[0]:
+                notes.append(f"existing line {new_line}: {reason}")
+                break
+    return notes
+
+
 def check_learning_change(old: str, new: str) -> list[str]:
     old_lines, new_lines = _lines(old), _lines(new)
     old_sections, new_sections = _sections(old_lines), _sections(new_lines)
     errors = []
+    errors.extend(_result_rules(old, new, None, library_check=False))
     if len(_result_lines(old)) - len(_result_lines(new)) > 1:
         errors.append("more than one result line disappeared")
     if len(new_sections) > len(old_sections) and len(new_sections) >= 2:
@@ -194,7 +402,12 @@ def check_learning_change(old: str, new: str) -> list[str]:
     for previous, row in changed_results:
         if previous.word not in {"shown", "finished", "accepted"}:
             continue
+        if previous.subject == row.subject and previous.word == row.word and previous.note == row.note and previous.date != row.date:
+            continue
         if row.word == "disputed" or re.search(r"\bcorrected\b", row.note, re.I):
+            continue
+        if previous.subject == row.subject and row.date and previous.date and row.date > previous.date and (
+                row.word != previous.word or row.note != previous.note):
             continue
         if row.subject == previous.subject and row.date == previous.date and row.word in {"shown", "finished", "accepted"}:
             continue
@@ -206,6 +419,13 @@ def check_learning_change(old: str, new: str) -> list[str]:
         if replacement is None:
             errors.append(f"line {road.line}: roadmap {road.id} disappeared")
             continue
+        for old_step in road.steps:
+            new_step = next((step for step in replacement.steps if step.id == old_step.id), None)
+            if new_step and (old_step.title != new_step.title or old_step.proof != new_step.proof):
+                key = f"{road.id}/{old_step.id}"
+                if any(key in _named_steps(row, new_roads) for row in parse_results(old)[0] + parse_results(new)[0]):
+                    target = _next_free(replacement, old_step.id).split()[-1]
+                    errors.append(f'line {new_step.line}: add a new step and mark this one "replaced by {target}"')
         for step in replacement.steps:
             if not step.role.startswith("replaced by "):
                 continue
@@ -240,6 +460,8 @@ def check_learning_change(old: str, new: str) -> list[str]:
             field = re.match(r"^- (?:Stage\s+)?([^:|]+)", raw)
             kind = step[1] if step else field[1] if field else "heading" if raw.startswith("###") else "line"
             missing = reason.split(": ", 1)[1] if ": " in reason else ""
+            if reason == "unreadable roadmap line":
+                missing = raw
             if not missing and "missing" in reason:
                 for ref in re.findall(r"(?:R\d+/)?S\d+\.\d+", raw):
                     if ref not in {s.id for r in roads for s in r.steps}:
@@ -504,9 +726,9 @@ def _step_row(raw: str, line: int) -> tuple[Step | None, str | None]:
             return None, "unreadable roadmap prerequisite"
     duration = _duration(size) if size != "?" else None
     if size != "?" and duration is None:
-        return None, "unreadable roadmap step size"
+        return None, "unreadable roadmap step size; use 90m, 3h or 3-4h"
     if not _cost(cost):
-        return None, "unreadable roadmap step cost"
+        return None, "unreadable roadmap step cost; use 40-60 EUR est, 50 EUR paid, - or ?; no thousands separator"
     return Step(sid, role, title, proof, dependencies, use, duration, cost, line), None
 
 
@@ -514,8 +736,15 @@ def parse_roadmaps(text: str) -> tuple[list[Roadmap], list[tuple[int, str]]]:
     roads, errors = [], []
     current = None
     seen = set()
+    fields = {}
     for line, raw in _road_section(text, "## Roadmaps"):
         if not raw:
+            continue
+        history = re.match(r"^- (\d{4}-\d{2}-\d{2}) \| ([^|]+) \| (.+)$", raw)
+        if history and current is None:
+            if _day(history[1]):
+                continue
+            errors.append((line, "unreadable roadmap dated line"))
             continue
         if raw.startswith("### "):
             match = _ROADMAP.fullmatch(raw)
@@ -526,13 +755,22 @@ def parse_roadmaps(text: str) -> tuple[list[Roadmap], list[tuple[int, str]]]:
             rid, title, status, priority = match.groups()
             current = Roadmap(rid, title, status, int(priority), "", "", "", None, (), [], [], [], line)
             roads.append(current)
+            fields[rid] = set()
             if rid in seen:
                 errors.append((line, "duplicate roadmap ID"))
             seen.add(rid)
             if status not in ("active", "paused", "done", "dropped"):
                 errors.append((line, "unknown roadmap status"))
             continue
+        if raw.startswith("#"):
+            errors.append((line, "unreadable roadmap line"))
+            continue
         if current is None:
+            if raw.startswith(("-", "|")):
+                errors.append((line, "unreadable roadmap line"))
+            continue
+        if raw.startswith("-") and not raw.startswith("- "):
+            errors.append((line, "unreadable roadmap line"))
             continue
         if raw.startswith("- Stage"):
             match = _STAGE.fullmatch(raw)
@@ -557,6 +795,11 @@ def parse_roadmaps(text: str) -> tuple[list[Roadmap], list[tuple[int, str]]]:
             field = re.match(r"^- (Why|Source|Stop if|Review|Watch):\s*(.*)$", raw)
             if field:
                 key, value = field.groups()
+                if key in fields[current.id]:
+                    errors.append((line, f"duplicate roadmap {key}"))
+                fields[current.id].add(key)
+                if not value.strip():
+                    errors.append((line, f"empty roadmap {key}"))
                 if key == "Why":
                     current.why = value
                 elif key == "Source":
@@ -575,6 +818,8 @@ def parse_roadmaps(text: str) -> tuple[list[Roadmap], list[tuple[int, str]]]:
                 current.dated_lines.append(DatedLine(line, _day(match[1]), match[2].strip(), match[3].strip()))
             elif re.match(r"^- \d{4}[-/]", raw):
                 errors.append((line, "unreadable roadmap dated line"))
+            else:
+                errors.append((line, "unreadable roadmap line"))
     for road in roads:
         for step in road.steps:
             if not any(stage.id == step.id.split(".")[0] for stage in road.stages):
@@ -673,7 +918,15 @@ def parse_time(text: str) -> tuple[TimePlan, list[tuple[int, str]]]:
         if kind == "Limit":
             limit = re.fullmatch(r"(\d+)\s+([A-Z]{3})\s*\|\s*(R\d+)", value)
             if not limit:
-                errors.append((line, "unreadable limit line"))
+                rid = re.search(r"\bR\d+\b", value)
+                currency = re.search(r"\b[A-Z]{3}\b", value)
+                roadmap_id = rid[0] if rid else "R1"
+                if not currency:
+                    road = next((r for r in parse_roadmaps(text)[0] if r.id == roadmap_id), None)
+                    if road:
+                        currency = next((re.search(r"\b[A-Z]{3}\b", step.cost) for step in road.steps
+                                         if re.search(r"\b[A-Z]{3}\b", step.cost)), None)
+                errors.append((line, f"unreadable limit line; add under ## Time and money: - Limit: 100 {currency[0] if currency else 'EUR'} | {roadmap_id}"))
             else:
                 limits.append((limit[3], int(limit[1]), limit[2]))
             continue
@@ -718,30 +971,115 @@ def _replacement(roads: list[Roadmap], key: str) -> str:
 
 
 def _named_steps(row: Result, roads: list[Roadmap]) -> set[str]:
+    return {name for name in _leading_ids(row.subject) if "/" in name}
+
+
+def _leading_ids(subject: str) -> list[str]:
     token = r"(?:R\d+/)?S\d+\.\d+"
-    prefix = re.compile(rf"^{token}(?=$|[^\w.])(?:(?:\s*,\s*|\s+and\s+|\s+){token}(?=$|[^\w.]))*")
-    match = prefix.match(row.subject)
-    if not match:
-        return set()
-    names = re.findall(token, match[0])
-    found = set()
-    for name in names:
-        if "/" in name:
-            found.add(name)
-        else:
-            owners = [road.id for road in roads if any(step.id == name for step in road.steps)]
-            if len(owners) == 1:
-                found.add(f"{owners[0]}/{name}")
-    return found
+    prefix = re.match(rf"^{token}(?=$|[^\w.])(?:\s*,\s*{token}(?=$|[^\w.]))*", subject)
+    return re.findall(token, prefix[0]) if prefix else []
+
+
+def _bad_step_separator(subject: str) -> bool:
+    token = r"(?:R\d+/)?S\d+\.\d+"
+    first = re.match(rf"^{token}(?=$|[^\w.])", subject)
+    if not first:
+        return False
+    leading = re.match(rf"^{token}(?=$|[^\w.])(?:\s*,\s*{token}(?=$|[^\w.]))*", subject)
+    return any(match.start() >= leading.end() for match in re.finditer(r"(?<![\w.])"+token+r"(?![\w.])", subject))
+
+
+def _open_steps(road: Roadmap, results: list[Result], roads: list[Roadmap]) -> list[str]:
+    return [f"{road.id}/{step.id}" for step in road.steps if step.role in {"core", "optional"}
+            and not _met(road.id, step, results, roads)]
+
+
+def _library_index(text: str | None) -> dict:
+    if not text:
+        return {}
+    from lib import learning_library
+    parsed = learning_library.parse_library(text)
+    if parsed.errors:
+        return {}
+    return learning_library.item_index(text)
+
+
+def _result_rules(old: str, new: str, library_text: str | None, *, library_check=True) -> list[str]:
+    roads = parse_roadmaps(new)[0]
+    new_rows = parse_results(new)[0]
+    added, changed, _, _ = result_changes(old, new)
+    errors = []
+    for row in [*added, *(row for previous, row in changed if previous.subject != row.subject or previous.word != row.word)]:
+        if row.word == "disputed":
+            continue
+        if _bad_step_separator(row.subject):
+            errors.append(f"line {row.line}: separate step IDs with a comma: R1/S1.1, R2/S1.1")
+            continue
+        refs = _leading_ids(row.subject)
+        if refs:
+            qualified = next((ref.split("/")[0] for ref in refs if "/" in ref), None)
+            for ref in refs:
+                if "/" not in ref:
+                    owners = [road.id for road in roads if any(step.id == ref for step in road.steps)]
+                    if qualified in owners:
+                        owners = [qualified, *(owner for owner in owners if owner != qualified)]
+                    if owners:
+                        errors.append(f"line {row.line}: write {owners[0]}/{ref}" +
+                                      (f"; roadmaps: {', '.join(owners)}" if len(owners) > 1 else ""))
+                    else:
+                        errors.append(f"line {row.line}: write R<n>/{ref}; no roadmap has this step")
+                    continue
+                rid, sid = ref.split("/")
+                road = next((r for r in roads if r.id == rid), None)
+                if road is None:
+                    errors.append(f"line {row.line}: no {rid}; roadmaps: {', '.join(r.id for r in roads) or 'none'}")
+                elif not any(step.id == sid for step in road.steps):
+                    errors.append(f"line {row.line}: open steps: {', '.join(_open_steps(road, new_rows, roads)) or 'none'}")
+        elif row.word == "shown" and any(road.status == "active" for road in roads):
+            road = next(r for r in roads if r.status == "active")
+            open_steps = _open_steps(road, new_rows, roads)
+            errors.append(f"line {row.line}: shown needs its step: start with {open_steps[0] if open_steps else road.id + '/S<n>.<n>'}. "
+                          f"If it belongs to no step, use produced; open steps: {', '.join(open_steps) or 'none'}. "
+                          "If more than one step fits, ask which.")
+        if row.word != "finished":
+            continue
+        if refs:
+            continue
+        if not library_check:
+            continue
+        item = re.fullmatch(r"LIB-\d+", row.subject)
+        prefix = re.match(r"LIB-\d+", row.subject)
+        if prefix and not item:
+            errors.append(f"line {row.line}: write {prefix[0]} alone and put the title in the note; a part of a book is partial")
+            continue
+        index = _library_index(library_text)
+        if item:
+            if item[0] not in index:
+                errors.append(f"line {row.line}: write the title instead; it is linked when the item is added")
+            elif not row.note.strip():
+                errors.append(f"line {row.line}: put the title in the note")
+            continue
+        matches = [key for key, value in index.items() if str(value[1]).strip().casefold() == row.subject.strip().casefold()]
+        if matches:
+            for key in matches:
+                note = row.subject + (f"; {row.note}" if row.note else "")
+                errors.append(f"line {row.line}: - {row.date or 'unknown'} | {key} | finished | {row.source} | {note}")
+            if len(matches) > 1:
+                errors.append(f"line {row.line}: choose which item")
+    return list(dict.fromkeys(errors))
 
 
 def _met(road: str, step: Step, results: list[Result], roads: list[Roadmap] | None = None) -> bool:
+    return any(row.word in {"shown", "accepted"} and f"{road}/{step.id}" in _named_steps(row, roads or [])
+               for row in results)
+
+
+def _latest_met(road: str, step: Step, results: list[Result], roads: list[Roadmap]) -> bool:
     subjects = {}
     for row in sorted(results, key=lambda row: (row.date or date.min, row.line)):
-        if f"{road}/{step.id}" in _named_steps(row, roads or []):
-            if row.word in ("shown", "accepted", "disputed"):
-                subjects[row.subject] = row.word
-    return any(word in ("shown", "accepted") for word in subjects.values())
+        if row.word in {"shown", "accepted", "disputed"} and f"{road}/{step.id}" in _named_steps(row, roads):
+            subjects[row.subject] = row.word
+    return any(word in {"shown", "accepted"} for word in subjects.values())
 
 
 def edit_guidance(old: str, new: str) -> list[str]:
@@ -798,29 +1136,12 @@ def edit_guidance(old: str, new: str) -> list[str]:
                     waits = [dep for dep in candidate.after if dep.startswith("outside:")]
                     if not waits:
                         continue
-                    if f"{other.id}/{candidate.id}" == key or _depends_on(new_roads, f"{other.id}/{candidate.id}", key):
+                    if f"{other.id}/{candidate.id}" == key:
+                        if _latest_met(other.id, candidate, old_results, old_roads) or not _latest_met(other.id, candidate, new_results, new_roads):
+                            continue
                         for wait in waits:
                             output.append(f'The wait "{wait}" on {other.id}/{candidate.id} is over: remove it from After in a second edit.')
     return list(dict.fromkeys(output))
-
-
-def _depends_on(roads: list[Roadmap], key: str, target: str, seen: set[str] | None = None) -> bool:
-    seen = set() if seen is None else seen
-    if key in seen:
-        return False
-    seen.add(key)
-    rid, sid = key.split("/")
-    road = next((r for r in roads if r.id == rid), None)
-    step = next((s for s in road.steps if s.id == sid), None) if road else None
-    if not step:
-        return False
-    for dep in step.after:
-        if dep.startswith("outside:"):
-            continue
-        effective = _replacement(roads, _step_key(rid, dep))
-        if effective == target or _depends_on(roads, effective, target, seen):
-            return True
-    return False
 
 
 def _active_stages(road: Roadmap, goals: dict) -> list[Stage]:
@@ -835,11 +1156,14 @@ class Next:
     close: list[tuple[str, str]]
     warnings: list[str]
     access: list[tuple[str, str, date]]
+    unavailable: list[Step] = field(default_factory=list)
 
 
 def next_steps(roads: list[Roadmap], goals: dict, results: list[Result], minutes: int | None = None,
                today: date | None = None, library=None) -> Next:
     today = today or date.today()
+    unavailable = goals is None
+    goals = goals or {}
     access = _access_dates(library, today)
     lookup = {f"{road.id}/{step.id}": (road, step) for road in roads for step in road.steps}
     met = {key: _met(road.id, step, results, roads) for key, (road, step) in lookup.items()}
@@ -879,10 +1203,26 @@ def next_steps(roads: list[Roadmap], goals: dict, results: list[Result], minutes
     active_steps = {key for key, (road, step) in lookup.items()
                     if f"{road.id}/{step.id.split('.')[0]}" in active}
     ready, blocked, close, warnings = [], [], [], []
+    resource_state = {}
+    if library is not None:
+        for key in active_steps:
+            road, step = lookup[key]
+            messages, usable = _resources(step.use, library, today)
+            resource_state[key] = usable
+            warnings.extend(messages)
+    if unavailable:
+        warnings.append("Goals are unavailable")
+    if not roads:
+        warnings.append("no roadmap")
     for road in roads:
         if road.status != "active":
             continue
+        if not any(f"{road.id}/{stage.id}" in active for stage in road.stages) and not any(
+                stage.goal_id and stage.goal_id not in goals for stage in road.stages):
+            warnings.append(f"{road.id}: no active stage")
         for stage in road.stages:
+            if stage.goal_id and stage.goal_id not in goals:
+                warnings.append(f"{road.id}/{stage.id} names {stage.goal_id}")
             if stage.goal_id and goals.get(stage.goal_id, {}).get("status") not in (None, "active"):
                 warnings.append(f"{road.id}/{stage.id}: roadmap still active; Goal {stage.goal_id} is {goals[stage.goal_id]['status']}")
                 break
@@ -915,9 +1255,23 @@ def next_steps(roads: list[Roadmap], goals: dict, results: list[Result], minutes
                 deadline if deadline is not None and 0 <= (deadline - today).days <= 14 else date.max,
                 road.priority if road.priority is not None else 999999, road.line, step.line)
     ready.sort(key=order)
+    unavailable = []
+    if library is not None:
+        for step in list(ready):
+            if not resource_state.get(f"{step.roadmap}/{step.id}", True):
+                unavailable.append(step)
+                ready.remove(step)
     ready = ready[:3]
     access_rows = [(f"{step.roadmap}/{step.id}", item, day) for step in ready for item, day in access(step.use)]
-    return Next(ready, blocked, close, warnings, access_rows)
+    return Next(ready, blocked, close, warnings, access_rows, unavailable)
+
+
+def _resources(uses: str, library, today: date) -> tuple[list[str], bool]:
+    if not library:
+        return [], True
+    from lib import learning_library
+    rows = learning_library.step_resources(uses, library, today)
+    return [message for message, _ in rows if message], not rows or any(usable for _, usable in rows)
 
 
 def _access_dates(library, today):
@@ -1023,6 +1377,7 @@ class Week:
     not_placed: list[NotPlaced]
     not_counted: list[tuple[str, str, str]]
     zone: str
+    warnings: list[str] = field(default_factory=list)
 
 
 def _time_on(day, value, zone):
@@ -1126,6 +1481,7 @@ def plan_week(roads: list[Roadmap], plan: TimePlan, goals: dict, start: date, en
     met = {key: _met(road.id, step, results or [], roads) for key, (road, step) in lookup.items()}
     stages = {f"{road.id}/{stage.id}": stage for road in roads for stage in _active_stages(road, goals)}
     work = []
+    warnings = []
     for road in roads:
         for step in road.steps:
             if f"{road.id}/{step.id.split('.')[0]}" not in stages or step.role.startswith("replaced by "):
@@ -1133,6 +1489,9 @@ def plan_week(roads: list[Roadmap], plan: TimePlan, goals: dict, start: date, en
             if met[f"{road.id}/{step.id}"]:
                 continue
             work.append((road, step))
+            if library is not None:
+                messages, _ = _resources(step.use, library, today)
+                warnings.extend(messages)
     def target(entry, path=()):
         road, step = entry
         key = f"{road.id}/{step.id}"
@@ -1228,7 +1587,7 @@ def plan_week(roads: list[Roadmap], plan: TimePlan, goals: dict, start: date, en
     free_core = free + core_held
     blocks.sort(key=lambda block: block.start)
     return Week(blocks, conflicts, max(0, sum(core_needed.values()) - free_core),
-                max(0, sum(needed.values()) - free_all), not_placed, not_counted, str(zone))
+                max(0, sum(needed.values()) - free_all), not_placed, not_counted, str(zone), warnings)
 
 
 def read_goals(text: str) -> dict | None:

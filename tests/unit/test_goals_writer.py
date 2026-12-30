@@ -181,7 +181,7 @@ def test_goals_changed_remaining_lines_real_damage_and_refusals(tmp_path, monkey
     def conflict(*a, **k):
         raise state_writer.StateWriteConflict("Catch-up pending")
     monkeypatch.setattr(state_writer, "write", conflict)
-    with pytest.raises(ValueError, match="finish or restart"):
+    with pytest.raises(ValueError, match="Catch-up pending"):
         goals_writer.write_state_atomic(path, content)
     assert goals_writer._split_frontmatter("---\ngoals: null\nsprints:\n - status: active\n---")[0]["goals"] == []
     assert goals_writer._same_sprint({"goal_ref": "G-1", "label": "a"}, {"goal_ref": "G-1", "label": "b"})
@@ -483,7 +483,7 @@ raise SystemExit(g.update_goal(Path(sys.argv[2]),'G-001',{'next_action':'first c
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert proc.stdout.readline().strip() == 'ready'
-        assert goals_writer.update_goal(p, 'G-001', {'review_date': '2026-11-01'}) == 3
+        assert goals_writer.update_goal(p, 'G-001', {'review_date': '2026-11-01'}) == 2
         out, err = proc.communicate('\n', timeout=10)
         assert proc.returncode == 0, (out, err)
     finally:
@@ -710,7 +710,72 @@ def test_goals_writer_open_catchup_names_brief_not_stale_file(tmp_path, monkeypa
     monkeypatch.setattr(handoff, "_PROJECT_ROOT", root)
     assert goals_writer.update_goal(p, "G-001", {"title": "Changed"}) == 2
     output = capsys.readouterr().err
-    assert "finish or restart `brief` first" in output and "Goal file changed" not in output
+    assert "A Catch-up is still marked open" in output and "Goal file changed" not in output
+
+
+def test_g18_goals_busy_lock_refuses_and_post_save_guidance_stays_saved(tmp_path, monkeypatch, capsys):
+    from catchup_core.session_lock import SessionBusy
+
+    path = tmp_path / "goals.md"
+    path.write_text(_learning_goals({**BASE_GOAL, "category": "learning"}))
+    def busy(*args, **kwargs):
+        raise SessionBusy("another Catch-up owns this ledger")
+    with monkeypatch.context() as patch:
+        patch.setattr("catchup_core.session_lock.session_lock", busy)
+        assert goals_writer.update_goal(path, "G-001", {"title": "Changed"}) == 2
+    assert "nothing was written" in capsys.readouterr().err
+    def broken(*args):
+        raise ValueError("guidance unavailable")
+    monkeypatch.setattr(goals_writer, "_title_guidance", broken)
+    assert goals_writer.update_goal(path, "G-001", {"title": "Changed"}) == 0
+    assert "guidance unavailable" in capsys.readouterr().out
+    assert "Changed" in path.read_text()
+
+
+def test_g18_goals_writer_distinguishes_refusal_and_unconfirmed_write(tmp_path, monkeypatch, capsys):
+    from lib import state_writer
+
+    path = tmp_path / "goals.md"
+    path.write_text(_learning_goals())
+    def result(*args, **kwargs):
+        return state_writer.WriteResult(path, False, middleware_log=["synthetic refusal"], uncertain=False)
+    monkeypatch.setattr(state_writer, "write", result)
+    assert goals_writer.update_goal(path, "G-001", {"title": "Changed"}) == 2
+    assert "synthetic refusal" in capsys.readouterr().err
+    monkeypatch.setattr(state_writer, "write", lambda *args, **kwargs:
+                        state_writer.WriteResult(path, False, middleware_log=["synthetic uncertainty"], uncertain=True))
+    assert goals_writer.update_goal(path, "G-001", {"title": "Changed"}) == 3
+    assert "uncertain" in capsys.readouterr().err
+
+
+def test_g17_goals_sync_and_unreadable_handoff_keep_real_reasons(tmp_path, monkeypatch, capsys):
+    from lib import state_writer
+    import handoff
+
+    path = tmp_path / "goals.md"
+    path.write_text(_learning_goals())
+    def conflict(*args, **kwargs):
+        raise state_writer.StateWriteConflict("sync conflict: synthetic")
+    monkeypatch.setattr(state_writer, "write", conflict)
+    assert goals_writer.update_goal(path, "G-001", {"title": "Changed"}) == 2
+    assert "Goal file changed" in capsys.readouterr().err
+    def unreadable():
+        raise ValueError("handoff record unreadable")
+    monkeypatch.setattr(handoff, "active_pending", unreadable)
+    assert goals_writer.update_goal(path, "G-001", {"title": "Changed"}) == 2
+    assert "handoff record unreadable" in capsys.readouterr().err
+
+
+def test_g18_goals_create_guidance_failure_keeps_confirmed_save(tmp_path, monkeypatch, capsys):
+    path = _write_goals_file([], tmp_path)
+    fields = {"id": "G-102", "title": "Mapping", "type": "outcome", "category": "learning",
+              "target_date": "2031-05-05", "owner_saw_date": "2031-05-05"}
+    def broken(*args):
+        raise ValueError("guidance unavailable")
+    monkeypatch.setattr(goals_writer, "_title_guidance", broken)
+    assert goals_writer.create_goal(path, fields) == 0
+    assert "guidance unavailable" in capsys.readouterr().out
+    assert "G-102" in path.read_text()
 
 
 def test_yes_twice_same_create_gives_one_goal(tmp_path):

@@ -163,7 +163,7 @@ Show 2-week trend if available.
 ### `domain <name>`
 Deep-dive into one domain. Resolve its registered `state_file` and `prompt_file`;
 use an explicit promptless handler only when the registry names one. A missing or held
-route stays unavailable. If the Domain's prompt has a `## Domain view` section, follow it instead of this list. Display:
+route stays unavailable. If the Domain's prompt has a `## Domain view` section, show only what it says, in its order, without a last-updated line. Display:
 - Last updated timestamp
 - All active items (not archived) with status
 - Any open alerts for this domain

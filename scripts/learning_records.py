@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -14,9 +13,10 @@ from pathlib import Path
 from catchup_core.session_lock import SessionBusy, installation_fence, require_active_installation, session_lock
 from lib import state_writer
 from lib.catchup import _undamaged, apply_edits
-from lib.learning_records import (check_learning_change, drop_repeated_results, parse_results, progress_date,
+from lib.learning_records import (drop_repeated_results, parse_results,
                                   retry_heading_edits, with_updated_date, next_steps, parse_roadmaps, parse_time,
-                                  plan_week, read_goals, roadmap_check, roadmap_cost, edit_guidance, result_changes)
+                                  plan_week, read_goals, roadmap_check, roadmap_cost,
+                                  review_learning_change)
 
 
 def _target() -> Path:
@@ -28,13 +28,26 @@ def _pending() -> bool:
     return handoff.active_pending() is not None
 
 
+def _handoff_reason(default: str) -> str:
+    import handoff
+    return handoff.open_run_message() or default
+
+
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
+def _optional_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8") or None
+    except (OSError, UnicodeError):
+        return None
+
+
 def _goals() -> dict | None:
     path = _target().parent / "goals.md"
-    return None if path.is_file() and not path.stat().st_size else read_goals(_read(path))
+    text = _optional_text(path)
+    return read_goals(text) if text is not None else None
 
 
 def _hours(minutes: int) -> str:
@@ -44,17 +57,22 @@ def _hours(minutes: int) -> str:
 def _plan_command(args) -> int:
     text = _read(_target())
     library_path = _target().parent / "learning_library.md"
-    library = _read(library_path) if library_path.is_file() else None
+    library = _optional_text(library_path)
     roads, road_errors = parse_roadmaps(text)
     plan, time_errors = parse_time(text)
     if args.command == "check":
         from lib.learning_library import check_library
         errors = roadmap_check(text)
+        _, notes = review_learning_change(text, text, goals_text=_optional_text(_target().parent / "goals.md"),
+                                          library_text=library, catchup=False)
+        for note in notes:
+            if note.startswith("progress:"):
+                continue
+            print(note)
         for line, reason in errors:
             print(f"line {line}: {reason}")
-        library = _target().parent / "learning_library.md"
-        library_text = _read(library)
-        uses = [step.use for road in roads for step in road.steps] if library.is_file() else ()
+        library_text = library or ""
+        uses = [step.use for road in roads for step in road.steps] if library is not None else ()
         library_errors = check_library(library_text, roadmap_uses=uses)
         for reason in library_errors:
             print(f"library: {reason}")
@@ -86,7 +104,10 @@ def _plan_command(args) -> int:
         for warning in result.warnings:
             print(f"warning: {warning}")
         if not result.ready:
-            print("ready: none")
+            if not result.warnings:
+                print("ready: none")
+        for step in result.unavailable:
+            print(f"unavailable: {step.roadmap}/{step.id} {step.title}")
         return 0
     if args.command == "cost":
         road = next((road for road in roads if road.id == args.roadmap), None)
@@ -101,6 +122,8 @@ def _plan_command(args) -> int:
         print(f"core: {cost.core_low}-{cost.core_high} {cost.currency}; all: {cost.total_low}-{cost.total_high} {cost.currency}")
         if cost.limit is not None:
             print(f"limit: {cost.limit} {cost.currency}")
+        else:
+            print(f"add under ## Time and money: - Limit: 100 {cost.currency or 'EUR'} | {road.id}")
         if cost.incomplete:
             print("total incomplete: " + ", ".join(cost.unknown))
         if road_errors:
@@ -135,35 +158,10 @@ def _plan_command(args) -> int:
             print(f"not placed: {row.roadmap}/{row.step}: {row.reason}")
         for road, step, reason in week.not_counted:
             print(f"not counted: {road}/{step}: {reason}")
+        for warning in week.warnings:
+            print(warning)
         return 0
     return 2
-
-
-def _result_changes(old: str, new: str):
-    return result_changes(old, new)
-
-
-def _new_progress(old: str, new: str) -> date | None:
-    added, _, _, _ = _result_changes(old, new)
-    return progress_date(added)
-
-
-def _progress_output(old: str, new: str) -> str:
-    added, changed, removed, rows = _result_changes(old, new)
-    if any((row.word == "disputed") != (previous.word == "disputed") or
-           (row.date != previous.date and re.search(r"\bcorrected\b", row.note, re.I))
-           for previous, row in changed):
-        standing = max((row.date for row in rows if row.date is not None and row.word != "disputed"), default=None)
-        return f"progress: recompute from the newest result that still stands: {standing or 'none'}"
-    newer = [row for previous, row in changed if row.date and previous.date and row.date > previous.date
-             and (row.word != previous.word or row.note != previous.note)
-             and not re.search(r"\bcorrected\b", row.note, re.I) and row.word != "disputed"]
-    progress = progress_date([*added, *newer])
-    if progress:
-        return f"progress: {progress}"
-    if changed or removed:
-        return "progress: none (an existing result changed; it is not new progress)"
-    return "progress: none"
 
 
 def _outcome(word: str, reason: str) -> int:
@@ -173,15 +171,16 @@ def _outcome(word: str, reason: str) -> int:
 
 def edit(edits: str) -> int:
     path = _target()
+    writing = saved = False
     try:
         if _pending():
-            return _outcome("refused", "finish or restart `brief` first")
+            return _outcome("refused", _handoff_reason("finish or restart `brief` first"))
         local = Path(os.environ.get("ARTHA_LOCAL_DIR", str(Path.home() / ".artha-local")))
         require_active_installation(path, local)
         identity = hashlib.sha256(str(path.resolve()).encode()).hexdigest()
         with installation_fence(local), session_lock(local / "writer-locks" / f"learning-{identity}.lock"):
             if _pending():
-                return _outcome("refused", "finish or restart `brief` first")
+                return _outcome("refused", _handoff_reason("finish or restart `brief` first"))
             if not path.is_file():
                 return _outcome("refused", "Learning State File is missing")
             current, token = state_writer.read_versioned(path)
@@ -195,17 +194,18 @@ def edit(edits: str) -> int:
             if proposed == current:
                 return _outcome("unchanged", "nothing to save")
             proposed = drop_repeated_results(current, proposed)
-            errors = check_learning_change(current, proposed)
-            errors = [error for error in errors if not re.fullmatch(r"line \d+: Next free number in S\d+ is S\d+\.\d+", error)]
+            errors, notes = review_learning_change(current, proposed,
+                                                   goals_text=_optional_text(path.parent / "goals.md"),
+                                                   library_text=_optional_text(path.parent / "learning_library.md"),
+                                                   catchup=False)
             if errors:
                 return _outcome("refused", "; ".join(errors))
             if proposed == current:
                 return _outcome("unchanged", "nothing to save")
-            for line, reason in roadmap_check(current):
-                print(f"existing line {line}: {reason}")
             proposed = with_updated_date(proposed, date.today())
             if proposed == current:
                 return _outcome("unchanged", "nothing to save")
+            writing = True
             result = state_writer.write(path, proposed, domain="learning", source="learning_records",
                                         expected_token=token, snapshot=path.resolve().is_relative_to(Path(__file__).resolve().parents[1]),
                                         pii_check=False, **state_writer.managed_write_args("learning_records"))
@@ -213,19 +213,33 @@ def edit(edits: str) -> int:
                 return _outcome("uncertain", "save could not be confirmed; read the file before retrying")
             if not result.success:
                 return _outcome("refused", "; ".join(result.middleware_log[-2:]) or "Learning write refused")
+            saved = True
             outcome = _outcome("saved", "Learning updated")
-            print(_progress_output(current, proposed))
-            for guidance in edit_guidance(current, proposed):
-                print(guidance)
+            for note in notes:
+                print(note)
             return outcome
     except state_writer.StateWriteConflict as exc:
         reason = str(exc)
         if "Catch-up" in reason or "handoff" in reason.casefold():
-            reason = "finish or restart `brief` first"
+            reason = _handoff_reason(reason)
         return _outcome("refused", reason)
     except (ValueError, UnicodeError) as exc:
-        return _outcome("refused", str(exc))
-    except (SessionBusy, OSError) as exc:
+        return _outcome("refused", f"{exc}; nothing was written" if not writing and "handoff" in str(exc).casefold() else str(exc))
+    except SessionBusy as exc:
+        if saved:
+            print(f"saved: cleanup failed: {exc}")
+            return 0
+        if not writing:
+            if "busy" in str(exc).casefold() or "another" in str(exc).casefold():
+                return _outcome("refused", "another Artha save is running; nothing was written; run the same command again")
+            return _outcome("refused", f"{exc}; nothing was written")
+        return _outcome("uncertain", f"Learning write could not be confirmed: {exc}; read the file before retrying")
+    except OSError as exc:
+        if saved:
+            print(f"saved: cleanup failed: {exc}")
+            return 0
+        if not writing:
+            return _outcome("refused", f"{exc}; nothing was written")
         return _outcome("uncertain", f"Learning write could not be confirmed: {exc}; read the file before retrying")
 
 

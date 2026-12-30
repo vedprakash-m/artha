@@ -20,7 +20,7 @@ def _learning(*rows):
 
 def _road(identity="R1", title="Garden soil", status="active", goal="G-101", watch="soil probe; C++; v2.0"):
     lines = [f"### {identity} | {title} | {status} | 1", "- Why: G-100. A reason.",
-             f"- Watch: {watch}", f"- Stage S1: First | {goal}",
+             *([f"- Watch: {watch}"] if watch else []), f"- Stage S1: First | {goal}",
              "- 2031-03-01 | Declined | The expensive probe."]
     return lines
 

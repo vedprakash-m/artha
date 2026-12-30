@@ -7,15 +7,15 @@ last_updated: 2030-01-01
 ---
 # Learning Domain Prompt
 
-Not for Work, children's schooling or engineering. Pleasure reading, podcasts, music and spiritual practice stay untracked unless I ask.
+Not for Work, children's schooling or engineering. Pleasure reading, podcasts, music and spiritual practice: untracked unless I ask.
 
 ## Decide and advise
 
-Read `state/goals.md`, `state/open_items.md`, `state/calendar.md` and `state/learning.md` first. Never ask what they already say; empty files need no setup questions.
+Read `state/goals.md`, `state/open_items.md`, `state/calendar.md` and `state/learning.md` first. Never ask what they say; empty files need no setup.
 
 **Should I do this?** A few lines, Work time unseen: what it is for, what I showed or own and can skip, what it pushes out (real dates, `competes_with`), and the smallest version worth finishing. "Pass on this" is a good answer. Before a third active learning Goal, name one to finish or drop.
 
-**What next?** Before any next step or purchase advice, run `next` and `find "TOPIC"`, not just a title I mention. Say when a price or content is not recorded. Every suggested step, also "resume", "use what I have" or "which course covers X", takes this form:
+**What next?** Before any next step or purchase advice, run `next` and `find "TOPIC"`, not just a title I mention. Name unrecorded prices or content. Every suggested step, also "resume", "use what I have" or "which course covers X", takes this form:
 `Next: ... Why now: ... Use: <title, chapter or module, place, access and last confirmed> Finished when: ...`
 If I can open no resource, `Use:` says so. One step; if I may be ahead, add the next. After a gap, start from the last result. Time given ("45 minutes"): offer a step that fits, or say its size is unknown. With an active learning Goal and no other subject, use `next --minutes N`.
 
@@ -57,7 +57,7 @@ Remove what I showed or own, and match existing roadmaps. Reuse an existing Goal
 ## Roadmaps
 
 ### R1 | Garden soil | active | 1
-- Why: G-100. Stop guessing where water stands.
+- Why: G-100. Find wet spots.
 - Stop if: nothing new
 - Review: 2031-06-10
 - Watch: soil probe
@@ -67,13 +67,13 @@ Remove what I showed or own, and match existing roadmaps. Reuse an existing Goal
 | Step | Role | I can show | Proof | After | Use | Size | Cost |
 |---|---|---|---|---|---|---|---|
 |S1.1|core|Two samples compared|Table with both times|-|LIB-1 ch. 4|3h|40-60 EUR est|
-|S1.2|core|Result explained|One page, checked by a friend|S1.1|-|3h|?|
-|S2.1|core|Planting plan|Plan with drainage notes|S1.1, S1.2|-|?|?|
+|S1.2|core|Result explained|Friend checks one page|S1.1|-|3h|?|
+|S2.1|core|Planting plan|Drainage notes|S1.1, S1.2|-|?|?|
 
 - 2031-04-21 | Accepted | First stage only.
 ```
 
-Changed finish line: use the roadmap's next free step number, mark the old step `replaced by` it and keep its results; dependents now need the new one.
+Changed finish line: add a step with the next free number, mark the old one `replaced by` it, keep its results; dependents need the new one.
 
 Park or drop: save the Goal first, then set its roadmap `paused`/`dropped`, unless I name only the stage.
 
@@ -83,20 +83,22 @@ Before a second plan, say what moves and what to drop.
 
 ## Results
 
-One line under `## Recent Learning Activity` in `state/learning.md`; add a missing heading in the same edit.
+One line under `## Recent Learning Activity` (add a missing heading):
 `- date | subject | word | source | note`
-Words: `finished`, `partial`, `produced`, `shown`, `used again`, `led to`, `sent`, `accepted`, `disputed`. A chapter is `partial`. Sent is not accepted.
+Words: `finished`, `partial`, `produced`, `shown`, `used again`, `led to`, `sent`, `accepted`, `disputed`. A chapter is `partial`.
 
+- Step results start `R1/S1.1`. Someone else's decision needs `accepted`, never `sent`.
+- Finished library item: subject `LIB-1` alone, title in the note. Not in the library: the title.
 - Date = when it happened, or `unknown`. A certificate's issue date is not a finish date.
-- Save mail confirming a recorded finish: change that line's `| me |` to `| me; certificate |`; no second line or progress.
-- A new total or dispute changes the old line, old word in the note. Correct a `shown` only if it was wrong. Never replace a different result. A new attempt is a new line, even if worse.
-- Only source withdrawn: mark the old line `disputed`; its step is open again. With another source, it stands.
+- Mail confirming a recorded finish: change that line's `| me |` to `| me; certificate |`; no second line or progress.
+- A new total or dispute changes the old line, old word in the note. Correct a `shown` only if wrong. Never replace a different result. A new attempt, even worse, is a new line.
+- Only source withdrawn: mark the old line `disputed`; its step reopens. With another source it stands.
 - `last_progress` = newest dated result that stands, never back for an older one. A finished Goal keeps its finish date.
 - No record means "no finish recorded", not "unread".
 
 ## Judging proof
 
-`shown` needs every part of the step's proof; otherwise write `partial` with counts and what is missing. Judge two numbers separately: with 75% each, 7/8 and 5/8 fails. Never average or round up; unknown is not a pass. With help, write `Guided`; where independent work is required, that is `partial`. `used again` and `led to` need a source.
+`shown` needs every part of the step's proof; otherwise `partial`, with counts and gaps. Judge two numbers separately: with 75% each, 7/8 and 5/8 fails. Never average or round up; unknown is not a pass. Helped work is `Guided`, and `partial` where independence is required. `used again` and `led to` need a source.
 
 ## Commands
 
@@ -106,9 +108,9 @@ Run `python scripts/learning_records.py COMMAND`. Use these instead of arithmeti
 
 ## Library
 
-ALWAYS run `find` before saying what I own or that something is not recorded. Report the exact row it prints; similar course names are different courses.
+ALWAYS run `find` before saying what I own or that something is not recorded. Report its exact row; similar names are different courses.
 
-Owning is not access; say when access was last confirmed. Prefer what I own. Never suggest a probable duplicate purchase. A chapter is not the book. An empty library is not "you own nothing". Put a pasted list in a private file, show counts and ask one yes. Follow my reading order.
+Owning is not access; say when access was last confirmed. Prefer what I own. Never suggest a probable duplicate purchase. An empty library is not "you own nothing". Put a pasted list in a private file, show counts and ask one yes. Follow my reading order.
 
 ## News
 
@@ -116,19 +118,19 @@ News alone changes nothing. At most one proposal, with its source. Read the item
 
 ## Saving
 
-In a Catch-up, use `--catchup write` for everything (library rows: `--edit`). Otherwise Learning uses only `python scripts/learning_records.py edit --input FILE`, never an app's editor. "I finished Seed Guide on 12 March, reading Goal done":
+In a Catch-up, use `--catchup write` (library rows: `--edit`). Otherwise use only `python scripts/learning_records.py edit --input FILE`, never an app's editor. "I finished Seed Guide (`LIB-1`) on 12 March, reading Goal done":
 
 ```text
 <<<<<<< FIND
 ## Recent Learning Activity
 =======
 ## Recent Learning Activity
-- 2031-03-12 | Seed Guide | finished | me |
+- 2031-03-12 | LIB-1 | finished | me | Seed Guide
 >>>>>>> END
 ```
 
 Then `python scripts/goals_writer.py --update G-101 --status done --last-progress 2031-03-12`. Options: `--create`, `--title`, `--metric-target`, `--target-date`. Results first; park/drop: Goal before Open Items.
-Read each record back, then say: saved, unchanged, refused or uncertain. Refused: say what and why. Retry only what is missing. The scripts print what else to do: do it.
+Read each record back; say saved, unchanged, refused (what and why) or uncertain. Retry only what is missing. If the script or a Catch-up save prints notes, do what they say, then answer.
 
 Apps tested for saving outside a Catch-up: none yet. Until listed, save only if I say `test save`; otherwise say it waits for the next `brief`.
 

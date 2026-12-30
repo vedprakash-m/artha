@@ -80,6 +80,7 @@ def _serialized(operation):
         from catchup_core.session_lock import SessionBusy, installation_fence, require_active_installation, session_lock
         identity = hashlib.sha256(str(Path(goals_file).resolve()).encode()).hexdigest()
         local = Path(os.environ.get("ARTHA_LOCAL_DIR", str(Path.home() / ".artha-local")))
+        completed = False
         try:
             require_active_installation(Path(goals_file), local)
             with (
@@ -87,13 +88,24 @@ def _serialized(operation):
                 session_lock(local / "writer-locks" / f"goals-{identity}.lock"),
             ):
                 import handoff
-                if handoff.active_pending() is not None:
-                    raise ValueError("finish or restart `brief` first")
-                return operation(Path(goals_file), *args, **kwargs)
+                if message := handoff.open_run_message():
+                    raise ValueError(message)
+                result = operation(Path(goals_file), *args, **kwargs)
+                completed = result == 0
+                return result
         except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            reason = str(exc)
+            if "handoff" in reason.casefold() and "nothing was written" not in reason:
+                reason += "; nothing was written"
+            print(f"error: {reason}", file=sys.stderr)
             return 2
         except (SessionBusy, OSError) as exc:
+            if completed:
+                print(f"after saved: {exc}")
+                return 0
+            if isinstance(exc, SessionBusy):
+                print(f"refused: {exc}; nothing was written", file=sys.stderr)
+                return 2
             print(f"error: Goal write could not be confirmed: {exc}; inspect and retry", file=sys.stderr)
             return 3
     return write
@@ -147,11 +159,19 @@ def write_state_atomic(path: Path, content: str, *, expected_content: str | None
             **managed_write_args("goals_writer"),
         )
     except StateWriteConflict as exc:
-        if "Catch-up" in str(exc) or "pending" in str(exc).casefold():
-            raise ValueError("finish or restart `brief` first") from exc
-        raise ValueError("Goal file changed since it was read; retry from the new version") from exc
+        reason = str(exc)
+        if "handoff" in reason.casefold() or "Catch-up" in reason or "pending" in reason.casefold():
+            import handoff
+            try:
+                message = handoff.open_run_message()
+            except (OSError, ValueError):
+                message = None
+            raise ValueError(message or reason) from exc
+        raise ValueError(f"Goal file changed since it was read; retry from the new version: {reason}") from exc
+    if result.uncertain:
+        raise OSError(f"uncertain: {'; '.join(result.middleware_log[-2:]) or 'Goal State File write could not be confirmed'}")
     if not result.success:
-        raise OSError("Goal State File write was refused")
+        raise ValueError("; ".join(result.middleware_log[-2:]) or "Goal State File write was refused")
 
 _VALID_STATUSES = {"active", "parked", "done", "dropped"}
 _VALID_TYPES = {"outcome", "habit", "milestone"}
@@ -624,12 +644,15 @@ def update_goal(goals_file: Path, goal_id: str, fields: dict[str, Any]) -> int:
         raise ValueError("; ".join(errors))
     write_state_atomic(goals_file, proposed, expected_content=content)
     print(f"updated {goal_id}: {list(fields.keys())}")
-    if fields.get("status") in {"dropped", "done", "parked"}:
-        _status_guidance(goals_file, goal_id, fields["status"])
-        if fields["status"] in {"parked", "dropped"}:
-            _roadmap_guidance(goals_file, goal_id, fields["status"])
-    if "title" in fields and str(goal.get("category") or "").casefold() == "learning":
-        _title_guidance(goal_id)
+    try:
+        if fields.get("status") in {"dropped", "done", "parked"}:
+            _status_guidance(goals_file, goal_id, fields["status"])
+            if fields["status"] in {"parked", "dropped"}:
+                _roadmap_guidance(goals_file, goal_id, fields["status"])
+        if "title" in fields and str(goal.get("category") or "").casefold() == "learning":
+            _title_guidance(goal_id)
+    except (OSError, ValueError) as exc:
+        print(f"after saved: {exc}")
     return 0
 
 
@@ -835,8 +858,11 @@ def create_goal(goals_file: Path, fields: dict[str, Any]) -> int:
     write_state_atomic(goals_file, proposed, expected_content=content)
     print(f"created {fields['id']!r}: {fields['title']!r}")
     if str(fields.get("category") or "").casefold() == "learning":
-        _title_guidance(str(fields["id"]))
-        print(f"If this Goal starts a roadmap stage, save the roadmap now with learning_records.py edit and put {fields['id']} on its stage line.")
+        try:
+            _title_guidance(str(fields["id"]))
+            print(f"If this Goal starts a roadmap stage, save the roadmap now with learning_records.py edit and put {fields['id']} on its stage line.")
+        except (OSError, ValueError) as exc:
+            print(f"after saved: {exc}")
     return 0
 
 

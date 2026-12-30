@@ -1,9 +1,15 @@
 """Learning library parsing, previews and guarded saves."""
 
 import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -51,8 +57,42 @@ def paths(tmp_path, monkeypatch):
     return target, local
 
 
+@pytest.fixture
+def real_cli(tmp_path, monkeypatch):
+    import handoff
+    source = Path(__file__).resolve().parents[2]
+    root = tmp_path / "checkout"
+    root.mkdir()
+    shutil.copytree(source / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(source / "config", root / "config")
+    (root / "templates" / "state").mkdir(parents=True)
+    shutil.copyfile(source / "templates/state/learning_library.md", root / "templates/state/learning_library.md")
+    (root / "state").mkdir()
+    (root / "config/user_profile.yaml").write_text("backup:\n  state_files:\n    - name: learning\n      sensitive: false\n  config_files: []\n")
+    (root / "state/learning.md").write_text("---\nschema_version: '1.0'\nlast_updated: 2026-12-30\nsensitivity: low\n---\n# Learning\n\n"
+                                          "Fictional Learning content for isolated backup verification.\n" * 3)
+    local = tmp_path / "local"
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(local))
+    monkeypatch.setenv("ARTHA_STATE_BACKUP_DIR", str(tmp_path / "guard"))
+    monkeypatch.setattr(handoff, "_PROJECT_ROOT", root)
+    env = {**os.environ, "ARTHA_LOCAL_DIR": str(local), "ARTHA_STATE_BACKUP_DIR": str(tmp_path / "guard"),
+           "HOME": str(tmp_path / "home"), "USERPROFILE": str(tmp_path / "home"),
+           "PYTHONPATH": str(root / "scripts")}
+    def run(*args):
+        return script("learning_records.py", *args)
+    def script(name, *args):
+        return subprocess.run([sys.executable, str(root / "scripts" / name), *args],
+                              cwd=root, env=env, capture_output=True, text=True, check=False)
+    run.script = script
+    run.env = env
+    def seal():
+        assert handoff.seal(root, owner_confirmed_sync=True).status == "sealed"
+        assert handoff.verify(root, record=False).status == "verified"
+    return root, local, run, seal
+
+
 def test_parse_search_access_and_change_checks():
-    from lib.learning_library import access_end, check_library, check_library_change, find, parse_library, usable
+    from lib.learning_library import access_end, check_library, check_library_change, find, parse_library, _usable_copy
 
     text = library([item(), item("LIB-2", "course", "Soil Course", "B. Fern"), item("LIB-4", "portal", "Portal X", "-")],
                    [copy(access="lent"), copy(form="e-book", place="Kindle"), copy("LIB-2", "video", "Portal X", "subscription", "via LIB-4"),
@@ -60,9 +100,9 @@ def test_parse_search_access_and_change_checks():
                    [module()])
     parsed = parse_library(text)
     assert len(parsed.items) == 3 and len(parsed.copies) == 4 and len(parsed.modules) == 1
-    assert [row.form for row in usable("LIB-1", parsed, date(2031, 4, 1))] == ["e-book"]
+    assert [row.form for row in parsed.copies if row.item == "LIB-1" and _usable_copy(row, parsed, date(2031, 4, 1), set())] == ["e-book"]
     assert access_end("LIB-2", parsed, date(2031, 4, 1)) == date(2031, 5, 8)
-    assert not usable("LIB-2", parsed, date(2031, 5, 9))
+    assert not any(_usable_copy(row, parsed, date(2031, 5, 9), set()) for row in parsed.copies if row.item == "LIB-2")
     assert check_library(text) == []
     assert "matches only in part" in find(text, "drainage lab missing", page=1).output
     assert "total: 1" in find(text, "drainage labs", page=1).output
@@ -115,10 +155,10 @@ def test_matching_authors_forms_and_finish_links(paths, capsys):
     source.write_text("title,author,form\nSeed Guide,A. Moss,e-book\nSeed Guide,B. Fern,print\n")
     assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2", "--kind", "book", "--form", "e-book") == 0
     output = capsys.readouterr().out
-    assert "another copy: 1" in output and "unclear: 1" in output
+    assert "another copy: 1" in output and "new: 1" in output
     code = output.split("code: ", 1)[1].split()[0]
     assert cli("add-list", "--save", code) == 0
-    assert len(parse_library(target.read_text()).copies) == 2
+    assert len(parse_library(target.read_text()).copies) == 3
 
 
 def test_set_preserves_checked_and_refuses_pending(paths, monkeypatch, capsys):
@@ -335,7 +375,7 @@ def test_import_identity_keeps_order_punctuation_and_plural(paths, capsys):
                       "cafe guide,Á. Moss\nSeed Guide,A. Road\n")
     assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
     output = capsys.readouterr().out
-    assert "new: 3" in output and "unclear: 1" in output and "already known: 2" in output
+    assert "new: 4" in output and "unclear: 0" in output and "already known: 2" in output
     assert not parse_library(target.read_text()).errors
     assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
 
@@ -348,7 +388,7 @@ def test_different_titles_are_new_without_merging(paths, capsys):
     assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
     output = capsys.readouterr().out
     assert "new: 1" in output and "unclear: 0" in output and "already known: 2" in output
-    assert "Seed Guides" not in output
+    assert "titles: Seed Guides" in output
 
 
 def test_only_bare_id_or_exact_item_title_counts_as_finish():
@@ -380,7 +420,7 @@ def test_owned_excludes_portals_and_loan_only_and_reading_counts_books():
     learning = ("## Recent Learning Activity\n- 2031-04-01 | LIB-2 | finished | me\n"
                 "- 2031-04-02 | LIB-5 | finished | me\n")
     result = count(text, year=2031, learning=learning)
-    assert (result.owned, result.bought, result.unfinished, result.finished) == (3, 1, 1, 1)
+    assert (result.owned, result.bought, result.unfinished, result.finished) == (2, 1, 1, 1)
     assert "borrowed: 1" in result.output and "gift: 1" in result.output and "subscription: 1" in result.output
     assert "courses finished: 1" in result.output
 
@@ -555,7 +595,7 @@ def test_explicit_title_one_keeps_txt_separator_whole_but_tabs_split(paths, caps
     assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
     code = capsys.readouterr().out.split("code: ", 1)[1].split()[0]
     assert cli("add-list", "--save", code) == 0
-    assert [row.title for row in parse_library(target.read_text()).items][-2:] == ["First", "Second"]
+    assert [row.title for row in parse_library(target.read_text()).items][-2:] == ["First\tignored", "Second\tignored"]
 
 
 def test_really_open_catchup_refuses_library_save(paths, tmp_path, monkeypatch, capsys):
@@ -573,7 +613,7 @@ def test_really_open_catchup_refuses_library_save(paths, tmp_path, monkeypatch, 
     handoff.mark_pending("synthetic", "host")
     assert handoff.active_pending()["run_id"] == "synthetic"
     assert cli("set", "LIB-1", "--status", "paused") == 2
-    assert "finish or restart `brief` first" in capsys.readouterr().out
+    assert "other laptop" in capsys.readouterr().out
     assert target.read_text() == library([item()], [copy()])
 
 
@@ -787,7 +827,765 @@ def test_real_save_refusals_keep_state_and_preview(paths, capsys):
     assert "changed after its original read" in capsys.readouterr().out
     target.unlink()
     assert cli("set", "LIB-1", "--status", "paused") == 2
-    assert "State File is missing" in capsys.readouterr().out
+    assert capsys.readouterr().out == "no items in the library\n"
+
+
+def test_real_cli_first_save_creates_missing_library_and_keeps_handoff_verified(real_cli):
+    import handoff
+    from lib.learning_library import parse_library
+    root, local, run, seal = real_cli
+    seal()
+    source = root / "list.txt"
+    source.write_text("Seed Guide\n")
+    result = run("add-list", "--file", str(source), "--columns", "title=1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    preview = next((local / "learning-library").glob("*.json"))
+    assert json.loads(preview.read_text())["revision"] == "absent"
+    code = result.stdout.split("code: ", 1)[1].split()[0]
+    result = run("add-list", "--save", code)
+    assert result.returncode == 0, result.stdout + result.stderr
+    target = root / "state/learning_library.md"
+    saved = target.read_bytes()
+    assert b"## Items" in saved and b"## Copies" in saved and b"## Modules" in saved
+    assert f"last_updated: {date.today()}".encode() in saved
+    assert [row.title for row in parse_library(saved.decode()).items] == ["Seed Guide"]
+    assert not preview.exists()
+    assert handoff.verify(root, record=False).status == "verified"
+
+
+def test_real_cli_file_appearing_between_preview_and_save_refuses(real_cli):
+    root, local, run, seal = real_cli
+    seal()
+    source = root / "list.txt"
+    source.write_text("Seed Guide\n")
+    result = run("add-list", "--file", str(source), "--columns", "title=1")
+    code = result.stdout.split("code: ", 1)[1].split()[0]
+    target = root / "state/learning_library.md"
+    target.write_bytes((root / "templates/state/learning_library.md").read_bytes())
+    result = run("add-list", "--save", code)
+    assert result.returncode == 2
+    assert "library changed" in result.stdout and "new preview" in result.stdout
+    assert target.read_bytes() == (root / "templates/state/learning_library.md").read_bytes()
+
+
+def test_real_cli_pending_handoff_blocks_save_and_set_missing_message(real_cli):
+    import checkpoint
+    import handoff
+    root, local, run, seal = real_cli
+    seal()
+    assert run("set", "LIB-1", "--status", "paused").stdout.strip() == "no items in the library"
+    source = root / "list.txt"
+    source.write_text("Seed Guide\n")
+    result = run("add-list", "--file", str(source), "--columns", "title=1")
+    code = result.stdout.split("code: ", 1)[1].split()[0]
+    record = {"schema": 2, "run_id": "synthetic", "host": handoff.host_id(), "started_utc": "2030-01-01T00:00:00Z",
+              "local_date": "2030-01-01", "timezone": "UTC", "fetch_end_utc": "2030-01-01T00:00:00Z",
+              "start_digests": {}, "start_refs": {}, "writes": {}, "connectors": {}, "warnings": []}
+    checkpoint.open_run(record)
+    handoff.mark_pending("synthetic", handoff.host_id())
+    result = run("add-list", "--save", code)
+    assert result.returncode == 2
+    assert "still marked open on this laptop" in result.stdout
+    assert not (root / "state/learning_library.md").exists()
+
+
+def test_real_cli_missing_template_refuses_preview_and_save(real_cli):
+    root, local, run, seal = real_cli
+    seal()
+    (root / "templates/state/learning_library.md").unlink()
+    source = root / "list.txt"
+    source.write_text("Seed Guide\n")
+    result = run("add-list", "--file", str(source), "--columns", "title=1")
+    assert result.returncode == 2
+    assert result.stdout.strip() == "refused: Learning library template is missing."
+    assert not (local / "learning-library").exists()
+    assert not (root / "state/learning_library.md").exists()
+
+
+def test_real_cli_template_removed_after_preview_refuses_save(real_cli):
+    root, local, run, seal = real_cli
+    seal()
+    source = root / "list.txt"
+    source.write_text("Seed Guide\n")
+    result = run("add-list", "--file", str(source), "--columns", "title=1")
+    code = result.stdout.split("code: ", 1)[1].split()[0]
+    (root / "templates/state/learning_library.md").unlink()
+    result = run("add-list", "--save", code)
+    assert result.returncode == 2
+    assert result.stdout.strip() == "refused: Learning library template is missing."
+    assert not (root / "state/learning_library.md").exists()
+
+
+def test_real_cli_first_save_is_in_state_guard_and_backup(real_cli):
+    import zipfile
+    root, local, run, seal = real_cli
+    seal()
+    source = root / "list.txt"
+    source.write_text("Seed Guide\n")
+    result = run("add-list", "--file", str(source), "--columns", "title=1")
+    code = result.stdout.split("code: ", 1)[1].split()[0]
+    result = run("add-list", "--save", code)
+    assert result.returncode == 0, result.stdout + result.stderr
+    target = root / "state/learning_library.md"
+    original = target.read_bytes()
+    result = run.script("state_guard.py", "snapshot")
+    assert result.returncode == 0, result.stdout + result.stderr
+    snapshots = sorted((root.parent / "guard").glob("????????T*Z"))
+    assert snapshots and (snapshots[-1] / "learning_library.md").read_bytes() == original
+    keygen = shutil.which("age-keygen")
+    assert keygen
+    generated = subprocess.run([keygen], capture_output=True, text=True, check=True)
+    secret = next(line for line in generated.stdout.splitlines() if line.startswith("AGE-SECRET-KEY-"))
+    public = next(line.split(": ", 1)[1] for line in generated.stderr.splitlines() if "Public key:" in line)
+    run.env["ARTHA_AGE_KEY"] = secret
+    profile = root / "config/user_profile.yaml"
+    profile.write_text(profile.read_text() + f"encryption:\n  age_recipient: {public}\n")
+    result = run.script("backup.py", "snapshot", "--tier", "daily")
+    assert result.returncode == 0, result.stdout + result.stderr
+    archive = next((root / "backups/daily").glob("*.zip"))
+    with zipfile.ZipFile(archive) as handle:
+        manifest = json.loads(handle.read("manifest.json"))
+        assert "state/learning_library.md" in manifest["files"]
+
+
+def test_gap7_matching_all_authors_and_missing_form(paths, capsys):
+    target, local = paths
+    target.write_text(library([item("LIB-1", "book", "Seed Guide", "B. Fern"),
+                               item("LIB-2", "book", "Seed Guide", "A. Moss")], [copy("LIB-2")]))
+    source = local.parent / "list.csv"
+    source.write_text("title,author,form\nSeed Guide,A. Moss,print\nSeed Guide,Alice Moss,print\n"
+                      "Seed Guide,Moss A.,print\nSeed Guide,X. Other,print\n"
+                      "Another,-,print\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2,form=3") == 0
+    output = capsys.readouterr().out
+    assert "already known: 1" in output and "unclear: 2" in output and "new: 2" in output
+    assert "same title as LIB-1 by another author" in output
+    source.write_text("title,got\nBought,-\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,got=2", "--got", "bought") == 0
+    assert "add --form" in capsys.readouterr().out
+
+
+def test_gap8_csv_records_header_ranges_and_titles(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.csv"
+    source.write_text('title,unused\n"Broken\nvalue",x\nGood,x\n')
+    assert cli("add-list", "--file", str(source), "--columns", "title=1", "--header") == 0
+    output = capsys.readouterr().out
+    assert "3 records from 4 lines" in output and "lines 2 to 3" in output
+    assert "Good" in output and "Broken" not in output
+    source.write_text('title,unused\nGood,"unused\nvalue"\nNext,x\n')
+    assert cli("add-list", "--file", str(source), "--columns", "title=1", "--header") == 0
+    output = capsys.readouterr().out
+    assert "3 records from 4 lines" in output and "lines 2 to 3" in output
+    assert "Good" in output and "Next" in output
+    source.write_text('title,unused\nGood,x\nNext,"never closes\nLast,x\n')
+    assert cli("add-list", "--file", str(source), "--columns", "title=1", "--header") == 0
+    output = capsys.readouterr().out
+    assert "Good" in output and "Last" not in output and "lines 3 to 4" in output
+
+
+def test_gap9_owned_counts_and_bought_unfinished():
+    from lib.learning_library import count
+    rows = [item("LIB-1"), item("LIB-2", "course", "Course"), item("LIB-3", title="Both"),
+            item("LIB-4", title="Duplicate", status="same as LIB-1"), item("LIB-5", title="Gift"),
+            item("LIB-6", title="Loan"), item("LIB-7", title="Sample")]
+    copies = [copy(), copy("LIB-2", got="subscription"), copy("LIB-3"), copy("LIB-3", "e-book", "reader", "gift"),
+              copy("LIB-4"), copy("LIB-5", got="gift"), copy("LIB-6", got="borrowed"), copy("LIB-7", got="sample")]
+    output = count(library(rows, copies), learning="").output
+    assert "books owned: 3" in output and "courses owned: 0" in output
+    assert "books gift: 2" in output and "books borrowed: 1" in output
+    assert "books sample: 1" in output and "courses subscription: 1" in output
+    assert "books bought, no finish recorded: 2" in output
+    assert "no items in the library" not in count(library([rows[1]], [copies[1]]), learning="").output
+
+
+def test_gap10_run_together_search():
+    from lib.learning_library import find
+    text = library([item(f"LIB-{n}", title=title) for n, title in enumerate(
+        ["Intro2RecommenderSystems", "AIForEveryone", "NLPSpecialization", "GPT4", "H2O"], 1)])
+    for query in ("recommender systems", "AI for everyone", "NLP specialization", "GPT 4", "H2O"):
+        assert "items total: 1" in find(text, query).output
+    assert "No match" in find(text, "machinelearning").output
+
+
+def test_gap11_gap12_title_author_topic_price_and_clash(paths, capsys):
+    from lib.learning_library import check_library_change, parse_library
+    target, _ = paths
+    target.write_text(library([item(), item("LIB-2", title="Other")]))
+    assert cli("set", "LIB-1", "--title", "The $100 Startup", "--by", "New Author", "--topic", "new") == 0
+    row = parse_library(target.read_text()).items[0]
+    assert (row.title, row.by, row.topic) == ("The $100 Startup", "New Author", "new")
+    assert cli("set", "LIB-2", "--title", "The $100 Startup", "--by", "New Author") == 2
+    assert "LIB-1" in capsys.readouterr().out
+    assert cli("set", "LIB-1", "--title", "") == 2
+    assert cli("set", "LIB-1", "--title", "bad|title") == 2
+    old = target.read_text()
+    assert any("privacy" in value for value in check_library_change(old, old.replace("new |", "$20 |")))
+
+
+def test_gap14_step_resources_portal_date_and_duplicates():
+    from lib.learning_library import find, step_resources
+    rows = [item(), item("LIB-2", "course", "Course"), item("LIB-3", "portal", "Portal"),
+            item("LIB-4", title="Duplicate", status="same as LIB-1")]
+    copies = [copy(access="lent"), copy("LIB-2", "video", "Portal", "subscription", "via LIB-3", "-"),
+              copy("LIB-3", "web", "Portal", "subscription", "open", "2031-04-02")]
+    text = library(rows, copies)
+    assert step_resources(["LIB-1"], text, date(2031, 4, 3)) == [("no open copy recorded: LIB-1 (lent)", False)]
+    assert step_resources(["LIB-2"], text, date(2031, 4, 3)) == [("", True)]
+    assert "last confirmed 2031-04-02" in find(text, "LIB-2").output
+    assert step_resources(["LIB-4"], text, date(2031, 4, 3)) == [("no open copy recorded: LIB-4 (lent)", False)]
+    assert step_resources(["LIB-4"], library(rows, [*copies, copy("LIB-4", "e-book", "reader")]),
+                          date(2031, 4, 3)) == [("", True)]
+
+
+def test_gap22_damaged_header_id_and_gap23_size_warning(paths, capsys, monkeypatch):
+    from lib import learning_library as lib
+    target, local = paths
+    old = library([item(), "| LIB-7 | broken | secret | - | - | - |"])
+    target.write_text(old.replace(HEADER, "| Wrong |"))
+    source = local.parent / "list.txt"
+    source.write_text("New\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1") == 2
+    assert "Items header" in capsys.readouterr().out
+    damaged = old.replace(HEADER, "| Wrong |")
+    assert any("Items header" in value for value in lib.check_library_change(damaged,
+                    damaged.replace("## Copies", "| LIB-8 | book | New | - | - | - |\n## Copies")))
+    assert not lib.check_library_change(old.replace(HEADER, "| Wrong |"), old)
+    target.write_text(old)
+    assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
+    code = capsys.readouterr().out.split("code: ", 1)[1].split()[0]
+    assert cli("add-list", "--save", code) == 0
+    assert "LIB-8" in target.read_text()
+    monkeypatch.setattr(lib, "WARN_BYTES", 100)
+    monkeypatch.setattr(lib, "MAX_BYTES", 5000)
+    assert cli("set", "LIB-1", "--status", "paused") == 0
+    assert "2 MiB" in capsys.readouterr().out
+
+
+def test_gap24_exact_id_rows_and_access_reminder(paths, capsys):
+    target, _ = paths
+    target.write_text(library([item(), item("LIB-10", title="Other")], [copy(), copy("LIB-10")]))
+    assert cli("find", "LIB-1") == 0
+    output = capsys.readouterr().out
+    assert item() in output and copy() in output and "LIB-10" not in output
+    assert "Checked" in output and date.today().isoformat() in output
+
+
+def test_gap1_creation_guard_and_existing_handoff(real_cli):
+    from lib.learning_library import check_library_creation
+    root, _, run, seal = real_cli
+    seal()
+    assert check_library_creation(root) is None
+    (root / "state/learning.md").write_text("## Recent Learning Activity\n- unknown | LIB-4 | finished | me | Title\n")
+    assert "A library existed before" in check_library_creation(root)
+    source = root / "list.txt"
+    source.write_text("Seed Guide\n")
+    result = run("add-list", "--file", str(source), "--columns", "title=1")
+    code = result.stdout.split("code: ", 1)[1].split()[0]
+    result = run("add-list", "--save", code)
+    assert result.returncode == 2 and "Nothing was created" in result.stdout
+    assert not (root / "state/learning_library.md").exists()
+
+
+def test_gap3_prints_complete_corrected_finish_after_save(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    learning = local.parent / "learning.md"
+    learning.write_text("## Recent Learning Activity\n- 2031-03-01 | Seed Guide | finished | me 2031-04-03 | Old note\n")
+    source = local.parent / "list.txt"
+    source.write_text("Seed Guide\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
+    preview = capsys.readouterr().out
+    assert "result line 2" in preview
+    code = preview.split("code: ", 1)[1].split()[0]
+    assert cli("add-list", "--save", code) == 0
+    assert "- 2031-03-01 | LIB-1 | finished | me 2031-04-03 | Seed Guide Old note corrected" in capsys.readouterr().out
+
+
+def test_gap7_many_missing_forms_are_named_once(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.csv"
+    source.write_text("title,got\nOne,bought\nTwo,bought\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,got=2") == 0
+    output = capsys.readouterr().out
+    assert "unclear: 2" in output and "2 rows: add --form" in output
+    assert output.count("add --form") == 1
+
+
+def test_gap18_busy_and_unsafe_lock_refuse_nothing_written(paths, monkeypatch, capsys):
+    from catchup_core.session_lock import SessionBusy
+    target, _ = paths
+    target.write_text(library([item()]))
+    original = target.read_bytes()
+    def busy(*args, **kwargs):
+        raise SessionBusy("busy lock")
+    monkeypatch.setattr("catchup_core.session_lock.session_lock", busy)
+    assert cli("set", "LIB-1", "--status", "paused") == 2
+    assert "nothing was written" in capsys.readouterr().out
+    assert target.read_bytes() == original
+
+
+def test_gap14_print_unknown_expired_and_unconfirmed():
+    from lib.learning_library import item_index, step_resources
+    text = library([item(), item("LIB-2", "course"), item("LIB-3", "portal"), item("LIB-4", "course")],
+                   [copy(access="unknown"), copy("LIB-2", "video", "Portal", "subscription", "open", "-"),
+                    copy("LIB-3", "web", "Portal", "subscription", "until 2030-01-01"),
+                    copy("LIB-4", "video", "Portal", "subscription", "via LIB-3", "-")])
+    assert item_index(text)["LIB-1"] == ("book", "Seed Guide", "A. Moss")
+    assert step_resources("LIB-1, LIB-2", text, date(2031, 4, 1)) == [
+        ("", True), ("access not confirmed: LIB-2", True)]
+    assert step_resources({"x": "LIB-3, LIB-4, LIB-9"}, text, date(2031, 4, 1)) == [
+        ("no open copy recorded: LIB-3 (expired)", False),
+        ("no open copy recorded: LIB-4 (expired)", False), ("access not confirmed: LIB-9", True)]
+
+
+def test_gap1_creation_existing_unverified_and_unreadable_learning(tmp_path):
+    from lib.learning_library import check_library_creation
+    root = tmp_path
+    state = root / "state"
+    state.mkdir()
+    (state / "learning_library.md").write_text("exists")
+    assert check_library_creation(root) is None
+    (state / "learning_library.md").unlink()
+    assert "nothing was written" in check_library_creation(root)
+    (state / "learning.md").write_bytes(b"\xff")
+    assert "Learning State File is unreadable" in check_library_creation(root)
+
+
+def test_gap18_state_writer_outcomes_and_guard_errors(paths, monkeypatch, capsys):
+    from lib import learning_library as lib, state_writer
+    target, _ = paths
+    target.write_text(library([item()]))
+    old, token = state_writer.read_versioned(target)
+    assert lib._save(old, old, token) == 0
+    assert lib._save(old.replace("Seed Guide", "$20"), old, token) == 0
+    assert lib._save(old.replace("Seed Guide", "private@example.com"), old, token) == 2
+    monkeypatch.setattr(state_writer, "write", lambda *a, **k: state_writer.WriteResult(path=target, success=False, uncertain=True))
+    assert lib._save(old.replace("Seed Guide", "New"), old, token) == 3
+    monkeypatch.setattr(state_writer, "write", lambda *a, **k: state_writer.WriteResult(path=target, success=False))
+    assert lib._save(old.replace("Seed Guide", "New"), old, token) == 2
+    assert "library write refused" in capsys.readouterr().out
+
+
+def test_gap8_plain_header_and_range(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.txt"
+    source.write_text("Header\nOne\nTwo\n")
+    assert cli("add-list", "--file", str(source), "--header") == 0
+    assert "new: 2" in capsys.readouterr().out
+    source.write_text("title,unused\nOne,x\n\nTwo,x\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
+    assert "unreadable: 1" in capsys.readouterr().out
+
+
+def test_library_guards_and_row_edge_cases(paths, monkeypatch, capsys):
+    from lib import learning_library as lib, state_writer
+    target, _ = paths
+    old = library([item()], [copy()])
+    target.write_text(old)
+    parsed = lib.parse_library(old)
+    with pytest.raises(ValueError, match="unreadable library row"):
+        lib._replace(old, parsed.items[0], 20, "x")
+    assert cli("set", "LIB-1", "--title", "private@example.com") == 2
+    assert cli("set", "LIB-1", "--title", "New", "--status", "paused") == 2
+    assert cli("set", "LIB-1", "--form", "print") == 2
+    assert cli("set", "LIB-1", "--status", "paused", "--form", "print") == 2
+    assert cli("find", "Seed", "--page", "0") == 2
+    assert cli("add-list", "--file", str(target), "--folder", "bad") == 2
+    calls = 0
+    def pending():
+        nonlocal calls
+        calls += 1
+        return calls > 1
+    monkeypatch.setattr(lib, "_pending", pending)
+    assert lib._guarded(lambda old, token: 0) == 2
+    monkeypatch.setattr(lib, "_pending", lambda: False)
+    monkeypatch.setattr(lib, "check_library_creation", lambda root: "guard reason")
+    monkeypatch.setattr(lib, "_target", lambda: target.parent / "missing.md")
+    assert lib._guarded(lambda old, token: 0, allow_absent=True) == 0
+    def conflict(*args):
+        raise state_writer.StateWriteConflict("handoff mismatch")
+    monkeypatch.setattr(lib, "_target", lambda: target)
+    monkeypatch.setattr(state_writer, "read_versioned", conflict)
+    assert lib._guarded(lambda old, token: 0) == 2
+
+
+def test_library_internal_folder_and_csv_edges(paths, monkeypatch):
+    from lib import learning_library as lib
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.csv"
+    source.write_text("title,unused\nOne,\"unused\nvalue\"\nTwo,x\n")
+    assert lib._source(source, {"title": 0}, explicit=True)[0][1]["title"] == "One"
+    source.write_text("title,unused\nOne,x\n")
+    assert len(lib._source(source, {"title": 0}, explicit=True, header=True)) == 1
+    assert lib._parts("", ",") == []
+    assert lib._parts('"bad', ",") is None
+    assert lib._separator([]) is None
+    assert lib._separator(["one", "two"], common=False) is None
+    monkeypatch.setattr(lib, "FOLDER_COMMANDS_ENABLED", True)
+    monkeypatch.setattr(lib, "_onedrive_root", lambda: None)
+    assert not lib._folder_place_exists("OneDrive: Courses")
+    with pytest.raises(ValueError, match="OneDrive folder not found"):
+        lib._folder_root("Courses")
+
+
+def test_library_remaining_branch_guards(paths, monkeypatch, capsys):
+    from lib import learning_library as lib
+    target, local = paths
+    target.write_text(library([item()]))
+    root = local.parent / "isolated"
+    (root / "scripts" / "lib").mkdir(parents=True)
+    monkeypatch.setattr(lib, "__file__", str(root / "scripts/lib/learning_library.py"))
+    with pytest.raises(ValueError, match="template is missing"):
+        lib._template()
+    monkeypatch.setattr(lib, "__file__", str(Path(__file__).resolve().parents[2] / "scripts/lib/learning_library.py"))
+    parsed = lib.parse_library(library([item("LIB-1", "portal"), item("LIB-2", "portal")],
+                                       [copy("LIB-1", access="via LIB-2"), copy("LIB-2", access="via LIB-1")]))
+    assert lib._confirmed(parsed.copies[0], parsed, {"LIB-1"}) is None
+    assert lib.step_resources("LIB-1", parsed, date(2031, 4, 1)) == [("access not confirmed: LIB-1", True)]
+    assert lib.step_resources("LIB-1", library([item()], [copy(access="unknown")]), date(2031, 4, 1)) == [("", True)]
+    assert lib.step_resources("LIB-1", library([item()], [copy(access="unknown", form="e-book")]), date(2031, 4, 1)) == [
+        ("access not confirmed: LIB-1", True)]
+    old = library([item()])
+    assert lib.check_library_change(old, old + "\n# note\n") == []
+    assert lib._append("# note", "Items", [("LIB-1", "book", "New", "-", "-", "-")]).startswith("# note\n\n## Items")
+    assert "## Items" in lib._append("# note\n", "Items", [("LIB-1", "book", "New", "-", "-", "-")])
+    source = local.parent / "list.csv"
+    source.write_text("title,unused\n\n")
+    assert not lib._source(source, {"title": 0}, explicit=True)
+    source.write_text("title,unused\nOne,\"bad\n")
+    assert lib._source(source, {"title": 0}, explicit=True)[0][2]
+
+
+def test_library_existing_no_author_and_new_facts(paths, capsys):
+    target, local = paths
+    target.write_text(library([item(author="-")], [copy(access="open")]))
+    source = local.parent / "list.csv"
+    source.write_text("title,author,form,place,access\nSeed Guide,-,print,shelf,lent\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2,form=3,place=4,access=5") == 0
+    assert "new facts not saved" in capsys.readouterr().out
+    target.write_text(library([item(author="-")]))
+    source.write_text("title,author\nSeed Guide,-\nSeed Guide,-\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
+    assert "unclear: 1" in capsys.readouterr().out
+
+
+def test_library_guard_and_csv_branch_edges(paths, monkeypatch, capsys):
+    from lib import learning_library as lib, state_writer
+    target, local = paths
+    root = local.parent / "canonical"
+    (root / "state").mkdir(parents=True)
+    (root / "scripts/lib").mkdir(parents=True)
+    path = root / "state/learning_library.md"
+    monkeypatch.setattr(lib, "__file__", str(root / "scripts/lib/learning_library.py"))
+    monkeypatch.setattr(lib, "_target", lambda: path)
+    monkeypatch.setattr(lib, "check_library_creation", lambda root: "guard reason")
+    assert lib._guarded(lambda old, token: 0, allow_absent=True) == 2
+    monkeypatch.setattr(lib, "check_library_creation", lambda root: None)
+    assert lib._guarded(lambda old, token: 0 if not token.revision else 2, allow_absent=True) == 0
+    def conflict(*args):
+        raise state_writer.StateWriteConflict("State File created after its original read")
+    monkeypatch.setattr(lib, "check_library_creation", conflict)
+    assert lib._guarded(lambda old, token: 0, allow_absent=True) == 2
+    def invalid(*args):
+        raise ValueError("invalid")
+    monkeypatch.setattr(lib, "check_library_creation", invalid)
+    assert lib._guarded(lambda old, token: 0, allow_absent=True) == 2
+    monkeypatch.setattr(lib, "__file__", str(Path(__file__).resolve().parents[2] / "scripts/lib/learning_library.py"))
+    monkeypatch.setattr(lib, "_target", lambda: target)
+    source = local.parent / "list.txt"
+    source.write_text("Header\n\nOne\n")
+    assert cli("add-list", "--file", str(source), "--header") == 0
+    source.write_text("A;B\nC\n")
+    rows = lib._source(source, {"title": 0, "by": 1}, explicit=True)
+    assert len(rows) == 2 and rows[1][2]
+    source.write_text("Title;Author\nA;B\n")
+    assert len(lib._source(source, {"title": 0, "by": 1}, explicit=True, header=True)) == 1
+    source.write_text("title,author\nA,B\n")
+    assert len(lib._source(source, {"title": 0, "by": 1}, explicit=True)) == 1
+    source.write_text("A - B\n")
+    assert lib._source(source, {"title": 0, "by": 1}, explicit=True)[0][1]["by"] == "B"
+    source.write_text("A | B\n")
+    assert lib._source(source, {"title": 0, "by": 1}, explicit=True, header=True) == []
+
+
+def test_library_remaining_save_and_import_branches(paths, monkeypatch, capsys):
+    from lib import learning_library as lib, state_writer
+    target, local = paths
+    old = library([item()])
+    target.write_text(old)
+    _, token = state_writer.read_versioned(target)
+    old = old.replace("2031-04-01", date.today().isoformat())
+    assert lib._save(old.replace("2031-04-01", date.today().isoformat()), old, token) == 0
+    assert lib._save(old.replace("last_updated: " + date.today().isoformat(), "last_updated: 2031-04-01"), old, token) == 0
+    assert lib._store(lib.Preview()) is not None
+    writer = state_writer.write_atomic
+    monkeypatch.setattr(state_writer, "write_atomic", lambda *a, **k: state_writer.WriteResult(path=target, success=False))
+    with pytest.raises(ValueError, match="private preview"):
+        lib._store(lib.Preview())
+    monkeypatch.setattr(state_writer, "write_atomic", writer)
+    source = local.parent / "list.csv"
+    source.write_text("title,author\n\"Bad\nrow\",A\n")
+    assert lib._source(source, {"title": 0, "by": 1}, explicit=True)[0][2]
+    source.write_text("title,author\nA,B\n")
+    assert lib._source(source, {"title": 0, "by": 1}, explicit=True)[0][1]["by"] == "B"
+    source.write_text("title,wrong\nA,B\n")
+    assert len(lib._source(source, {"title": 0, "by": 1}, explicit=True)) == 2
+    parsed = lib.parse_library(library([item("LIB-1", "course"), item("LIB-2", "portal")],
+                                       [copy("LIB-1", access="via LIB-2")]))
+    assert lib.step_resources("LIB-1", parsed, date(2031, 4, 1)) == [("access not confirmed: LIB-1", True)]
+    preview = lib._classify(lib.parse_library(library()), [(1, {"title": "Course", "place": "Platform", "form": "video"}, False),
+                                                           (2, {}, False)], {"kind": "course"})
+    assert preview.rows[0].values[3] == "Platform" and preview.counts["unclear"] == 1
+    assert lib._append("## Items", "Items", [("LIB-1", "book", "New", "-", "-", "-")]).endswith("\n")
+
+
+def test_gap18_cleanup_failure_keeps_confirmed_save(paths, monkeypatch, capsys):
+    from lib import learning_library as lib
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.txt"
+    source.write_text("New\n")
+    assert cli("add-list", "--file", str(source)) == 0
+    code = capsys.readouterr().out.split("code: ", 1)[1].split()[0]
+    def cleanup(preview):
+        raise OSError("cleanup failed")
+    monkeypatch.setattr(lib, "_delete_preview", cleanup)
+    assert cli("add-list", "--save", code) == 0
+    assert "New" in target.read_text()
+    output = capsys.readouterr().out
+    assert "saved: library updated" in output and "cleanup failed" in output
+
+
+def test_gap18_lock_release_failure_keeps_confirmed_save(paths, monkeypatch, capsys):
+    from contextlib import contextmanager
+    from catchup_core import session_lock
+    target, _ = paths
+    target.write_text(library([item()]))
+    real_lock = session_lock.session_lock
+    @contextmanager
+    def lock(*args, **kwargs):
+        if args[0].name.startswith("learning-library-"):
+            with real_lock(*args, **kwargs):
+                yield
+            raise OSError("release failed")
+        else:
+            with real_lock(*args, **kwargs):
+                yield
+    monkeypatch.setattr("catchup_core.session_lock.session_lock", lock)
+    assert cli("set", "LIB-1", "--status", "paused") == 0
+    assert "paused" in target.read_text()
+    output = capsys.readouterr().out
+    assert "saved: library updated" in output and "release failed" in output
+
+
+def test_gap12_title_price_is_allowed_only_in_item_title():
+    from lib.learning_library import check_library_change
+    old = library([item()], [copy()])
+    assert not check_library_change(old, old.replace("Seed Guide", "The $100 Startup"))
+    assert any("privacy" in value for value in check_library_change(old, old.replace("shelf", "$20")))
+
+
+def test_gap23_size_warning_does_not_refuse(paths, monkeypatch, capsys):
+    from lib import learning_library as lib
+    target, _ = paths
+    target.write_text(library([item()]))
+    monkeypatch.setattr(lib, "WARN_BYTES", 100)
+    assert cli("set", "LIB-1", "--status", "paused") == 0
+    assert "warning: library passes 2 MiB" in capsys.readouterr().out
+
+
+def test_fix1_in_run_allows_admitted_pending_marker(tmp_path, monkeypatch):
+    import handoff
+    from lib.learning_library import check_library_creation
+    root = tmp_path
+    (root / "state").mkdir()
+    (root / "state/.handoff.json").write_text('{"files": {}}')
+    monkeypatch.setattr(handoff, "verify", lambda *a, **k: handoff.HandoffResult("unverified", "pending", pending_run="run"))
+    assert check_library_creation(root, in_run=True) is None
+    (root / "state/.handoff.json").write_text('{"files": {"state/learning_library.md": "hash"}}')
+    assert "A library existed before" in check_library_creation(root, in_run=True)
+
+
+def test_fix2_oserror_after_write_started_is_uncertain(paths, monkeypatch, capsys):
+    from lib import state_writer
+    target, _ = paths
+    target.write_text(library([item()]))
+    def failed(*args, **kwargs):
+        raise OSError("write failed")
+    monkeypatch.setattr(state_writer, "write", failed)
+    assert cli("set", "LIB-1", "--status", "paused") == 3
+    assert "uncertain" in capsys.readouterr().out
+    assert "nothing was written" not in capsys.readouterr().out
+
+
+def test_fix3_finish_links_are_unique_and_still_standing(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    learning = local.parent / "learning.md"
+    learning.write_text("## Recent Learning Activity\n- 2031-03-01 | Seed Guide | finished | me | Old\n")
+    source = local.parent / "list.csv"
+    source.write_text("title,author\nSeed Guide,A. Moss\nSeed Guide,B. Fern\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
+    output = capsys.readouterr().out
+    assert "Artha asks which" in output and "LIB-1" in output and "LIB-2" in output
+    assert "corrected" not in output
+    source.write_text("title,author\nSeed Guide,A. Moss\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
+    code = capsys.readouterr().out.split("code: ", 1)[1].split()[0]
+    learning.write_text("## Recent Learning Activity\n- 2031-03-01 | Seed Guide | disputed | me | Old\n")
+    assert cli("add-list", "--save", code) == 0
+    assert "corrected" not in capsys.readouterr().out
+
+
+def test_fix4_extension_and_stray_quote_consumes_rest(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.csv"
+    source.write_text('title,unused\nBad,"never closes\nGood,x\nNext,x\n')
+    assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
+    output = capsys.readouterr().out
+    assert "lines 2 to 4" in output and "Good" not in output and "Next" not in output
+    assert "new: 0" in output and "unreadable: 1" in output
+    source = local.parent / "list.txt"
+    source.write_text("One\tTwo\nThree\tFour\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
+    assert "titles: One\tTwo; Three\tFour" in capsys.readouterr().out
+
+
+def test_fix5_all_finished_numbers_share_date_filter():
+    from lib.learning_library import count
+    text = library([item(status="read before"), item("LIB-2", "course", status="read before"),
+                    item("LIB-3", title="Dated"), item("LIB-4", "course", "Dated course")],
+                   [copy(), copy("LIB-2"), copy("LIB-3"), copy("LIB-4")])
+    learning = ("## Recent Learning Activity\n- 2031-04-01 | LIB-3 | finished | me\n"
+                "- 2031-04-02 | LIB-4 | finished | me\n")
+    output = count(text, year=2031, learning=learning).output
+    assert "books finished: 1" in output and "courses finished: 1" in output
+    assert "read before: 2" in output
+    assert "courses finished: 0" in count(text, since="2031-04-02", learning=learning).output
+    assert "courses finished: 2" in count(text, learning=learning).output
+
+
+def test_fix6_search_matches_whole_words_or_split_parts():
+    from lib.learning_library import find
+    text = library([item(title="Smart"), item("LIB-2", title="Intro2RecommenderSystems")])
+    assert "No match" in find(text, "art").output
+    assert "items total: 1" in find(text, "smart").output
+    assert "items total: 1" in find(text, "recommender systems").output
+
+
+def test_fix7_clash_in_shared_save_check():
+    from lib.learning_library import check_library_change
+    old = library([item(), item("LIB-2", title="Other")])
+    new = old.replace("Other", "Seed Guide")
+    assert "same kind, title and author as LIB-1" in " ".join(check_library_change(old, new))
+    assert not check_library_change(new, new.replace("soil | - |", "new | - |", 1))
+
+
+def test_fix8_open_unconfirmed_is_usable_and_portal_newest():
+    from lib.learning_library import find, step_resources
+    text = library([item(), item("LIB-2", "course"), item("LIB-3", "portal")],
+                   [copy(access="open", checked="-"), copy("LIB-2", "video", "Portal", access="via LIB-3"),
+                    copy("LIB-3", "web", "Portal", access="open", checked="2031-04-01"),
+                    copy("LIB-3", "web", "Other", access="until 2020-01-01", checked="2031-04-05"),
+                    copy("LIB-3", "web", "Third", access="open", checked="2031-04-03")])
+    assert step_resources("LIB-1", text, date(2031, 4, 4)) == [("access not confirmed: LIB-1", True)]
+    assert "last confirmed 2031-04-03" in find(text, "LIB-2").output
+    assert "2031-04-05" not in find(text, "LIB-2").output
+
+
+def test_fix8_canonical_ids_computed_once_for_five_thousand(monkeypatch):
+    import time
+    from lib import learning_library as lib
+    parsed = lib.parse_library(library([item(f"LIB-{n}", title=f"Book {n}") for n in range(1, 5001)],
+                                       [copy(f"LIB-{n}") for n in range(1, 5001)]))
+    original = lib._canonicals
+    calls = 0
+    def canonical(items):
+        nonlocal calls
+        calls += 1
+        return original(items)
+    monkeypatch.setattr(lib, "_canonicals", canonical)
+    start = time.perf_counter()
+    assert len(lib.step_resources([f"LIB-{n}" for n in range(1, 5001)], parsed, date(2031, 4, 1))) == 5000
+    assert calls == 1
+    assert time.perf_counter() - start < 0.5
+
+
+def test_fix9_damaged_header_is_not_empty():
+    from lib.learning_library import count, find
+    text = library().replace(HEADER, "| Wrong |")
+    assert "no items in the library" not in find(text, "anything").output
+    assert "no items in the library" not in count(text, learning="").output
+    assert "total incomplete" in find(text, "anything").output
+    assert "Items header" in count(text, learning="").output
+
+
+def test_fix10_missing_form_not_among_titles(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.csv"
+    source.write_text("title,got\nBought,bought\nGood,unknown\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,got=2") == 0
+    output = capsys.readouterr().out
+    assert "titles: Good" in output and "Bought" not in output.split("titles:", 1)[1]
+    source.write_text("title,got\nBought,bought\nAlso bought,bought\nGood,unknown\n")
+    assert cli("add-list", "--file", str(source), "--columns", "title=1,got=2") == 0
+    output = capsys.readouterr().out
+    assert "titles: Good" in output and "Bought" not in output.split("titles:", 1)[1]
+
+
+def test_final_csv_multiline_unused_field_is_one_record(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.csv"
+    source.write_text('title,notes\nSoil Book,"great start\nchapter two, very good\nrecommended"\nMaps,ok\n')
+    assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
+    output = capsys.readouterr().out
+    assert "new: 2" in output and "unreadable: 0" in output
+    assert "lines 2 to 4" in output and "titles: Soil Book; Maps" in output
+    assert "chapter two" not in output and "recommended" not in output
+
+
+def test_final_csv_unclosed_and_strict_error_consume_rest(paths, capsys):
+    target, local = paths
+    target.write_text(library())
+    source = local.parent / "list.csv"
+    for bad in ('Bad,"never closes\nGood,x\nNext,x\n', 'Bad,"quoted"x\nGood,x\nNext,x\n'):
+        source.write_text("title,notes\nBefore,ok\n" + bad)
+        assert cli("add-list", "--file", str(source), "--columns", "title=1") == 0
+        output = capsys.readouterr().out
+        assert "new: 1" in output and "unreadable: 1" in output
+        assert "lines 3 to 5" in output and "titles: Before" in output
+        assert "Good" not in output and "Next" not in output
+
+
+def test_final_unreadable_learning_after_confirmed_save(paths, monkeypatch, capsys):
+    target, local = paths
+    target.write_text(library())
+    learning = local.parent / "learning.md"
+    learning.write_text("## Recent Learning Activity\n")
+    source = local.parent / "list.txt"
+    source.write_text("New\n")
+    assert cli("add-list", "--file", str(source)) == 0
+    code = capsys.readouterr().out.split("code: ", 1)[1].split()[0]
+    original = Path.read_bytes
+    def read(path):
+        if path == learning:
+            raise OSError("unreadable")
+        return original(path)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    assert cli("add-list", "--save", code) == 0
+    assert "New" in target.read_text()
+    output = capsys.readouterr().out
+    assert "saved: library updated" in output
+    assert "finish links could not be refreshed; run check" in output
+    assert "nothing was written" not in output
 
 
 def test_real_damaged_list_refusals_and_column_validation(paths, capsys):
@@ -803,7 +1601,8 @@ def test_real_damaged_list_refusals_and_column_validation(paths, capsys):
     source.write_text("title,author\n\"broken\n\nGood,A. Moss\nShort\n")
     assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
     output = capsys.readouterr().out
-    assert "unreadable: 3" in output and "new: 1" in output and "broken" not in output
+    assert "unreadable: 1" in output and "new: 0" in output and "broken" not in output
+    assert "lines 2 to 5" in output and "Good" not in output
     for columns in ("title", "invalid=1", "author=1", "title=1,author=1"):
         assert cli("add-list", "--file", str(source), "--columns", columns) == 2
         capsys.readouterr()
@@ -922,9 +1721,9 @@ def test_access_cycles_aliases_and_open_copy_end():
                     item("LIB-3", status="same as LIB-1")],
                    [copy("LIB-1", access="via LIB-2"), copy("LIB-2", access="via LIB-1"),
                     copy("LIB-3", access="open")])
-    assert lib.usable("LIB-99", text, date(2031, 4, 1)) == []
-    assert lib.usable("LIB-3", text, date(2031, 4, 1)) == []
-    assert lib.usable("LIB-1", text, date(2031, 4, 1)) == []
+    assert lib.step_resources("LIB-99", text, date(2031, 4, 1)) == [("access not confirmed: LIB-99", True)]
+    assert lib.step_resources("LIB-3", text, date(2031, 4, 1)) == [("", True)]
+    assert lib.step_resources("LIB-1", text, date(2031, 4, 1)) == [("", True)]
     assert lib.access_end("LIB-1", text, date(2031, 4, 1)) is None
     assert lib.access_end("LIB-3", text, date(2031, 4, 1)) is None
     assert lib.access_end("LIB-1", library([item()], [copy(access="open"), copy(form="e-book", access="until 2031-05-01")]),
@@ -948,10 +1747,10 @@ def test_soil_probe_notes_is_new_beside_soil_probe(paths, capsys):
     source.write_text("title,author\nSoil Probe Notes,A. Moss\nSoil Probe,B. Fern\n")
     assert cli("add-list", "--file", str(source), "--columns", "title=1,author=2") == 0
     output = capsys.readouterr().out
-    assert "new: 1" in output and "unclear: 1" in output
+    assert "new: 2" in output and "unclear: 0" in output
     code = output.split("code: ", 1)[1].split()[0]
     assert cli("add-list", "--save", code) == 0
-    assert [row.title for row in parse_library(target.read_text()).items] == ["Soil Probe", "Soil Probe Notes"]
+    assert [row.title for row in parse_library(target.read_text()).items] == ["Soil Probe", "Soil Probe Notes", "Soil Probe"]
 
 
 def test_find_ranks_all_words_then_extra_words_then_numeric_id():

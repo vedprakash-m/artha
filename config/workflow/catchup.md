@@ -79,6 +79,7 @@ on every machine. Use `PY` as defined above.
    `--find "text"` accepts words in any language; keep the quotes and use letters, digits and spaces.
    If a write is refused, correct it once as the reason says and send it again. If it is refused
    again, name it in the Briefing and go on: a refused save never ends the run. Always call `finish`.
+   If write returns notes, do what they say before you go on.
    Do not use shell
    redirects, `sed`, `tee`, `mv`, `cp`, or an interpreter one-liner to bypass it.
 3. Compose the model's narrative and write it as UTF-8 to `draft.md` in the

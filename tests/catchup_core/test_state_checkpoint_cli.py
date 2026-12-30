@@ -2211,7 +2211,7 @@ from action_queue import ActionQueue
 import goals_writer
 
 repo = Path(sys.argv[3])
-if goals_writer.update_goal(repo / 'state/goals.md', 'G-001', {'status': 'active'}) != 3:
+if goals_writer.update_goal(repo / 'state/goals.md', 'G-001', {'status': 'active'}) != 2:
     sys.exit(1)
 for fn in (lambda: ActionQueue(repo),):
     try:
@@ -2231,7 +2231,7 @@ sys.exit(0)
 
     marker = host.repo / '.artha-restored.json'
     marker.write_text('{}')
-    assert goals_writer.update_goal(host.repo / 'state/goals.md', 'G-001', {'status': 'active'}) == 3
+    assert goals_writer.update_goal(host.repo / 'state/goals.md', 'G-001', {'status': 'active'}) == 2
     marker.unlink()
 
     q = ActionQueue(host.repo)

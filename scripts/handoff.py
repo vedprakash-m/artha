@@ -192,6 +192,32 @@ def active_pending() -> dict | None:
     return {"run_id": run_id, "host": _host_binding(payload.get("host"))} if run_id else None
 
 
+def open_run_message() -> str | None:
+    """Describe a genuinely open run without changing the handoff."""
+    owner = active_pending()
+    if owner is None:
+        return None
+    local = owner["host"] == host_id()
+    where = "this laptop" if local else "the other laptop"
+    run = re.fullmatch(r"(\d{8})-(\d{4})-[A-Za-z0-9]+", owner["run_id"])
+    started = ""
+    if run:
+        try:
+            stamp = datetime.strptime(run[1] + run[2], "%Y%m%d%H%M")
+        except ValueError:
+            stamp = None
+        if stamp:
+            started = f" started at {stamp:%H:%M}"
+            if stamp.date() != datetime.now().date():
+                started += f" on {stamp:%Y-%m-%d}"
+    if started:
+        message = f"A Catch-up{started} on {where} and is still marked open."
+    else:
+        message = f"A Catch-up is still marked open on {where}."
+    return message + (' Wait for it. If it has stopped, say "brief" to recover it.' if local else
+                      ' Finish it there, or say "brief" here to take over.')
+
+
 def completed_owner() -> dict | None:
     manifest = _manifest_path(_PROJECT_ROOT)
     if not manifest.exists():
@@ -312,6 +338,9 @@ def _read_manifest_bytes(path: Path) -> tuple[bytes, dict[str, object], datetime
     payload = json.loads(raw)
     if not isinstance(payload, dict) or payload.get("schema_version") != 1:
         raise ValueError("unknown handoff manifest format")
+    for key in ("sealed_at", "files", "owner_confirmed_sync"):
+        if key not in payload:
+            raise ValueError(f"invalid handoff manifest: missing {key}")
     sealed_at = datetime.fromisoformat(str(payload["sealed_at"]).replace("Z", "+00:00"))
     files = payload["files"]
     if (payload.get("owner_confirmed_sync") is not True

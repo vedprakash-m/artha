@@ -917,7 +917,7 @@ def test_catchup_library_lifecycle_refuses_lost_rows_and_saves_one_changed_row(c
     changed = row.replace("Seed Guide", "Seed Guide Revised")
     result = save(row, changed + "\n" if edit else old.replace(row, changed), revision)
     assert result["outcome"] == "saved", result
-    assert path.read_text(encoding="utf-8") == old.replace(row, changed)
+    assert path.read_text(encoding="utf-8") == old.replace("2031-04-01", date.today().isoformat(), 1).replace(row, changed)
 
 
 @pytest.mark.parametrize("edit", [False, True])
@@ -942,3 +942,342 @@ def test_catchup_library_size_guard_applies_to_both_inputs(catchup_workspace, ed
                            expected_revision=revision, input_path=str(draft), edit=edit)
     assert result["outcome"] == "refused" and "2.5 MiB" in result["reason"]
     assert path.read_text(encoding="utf-8") == old
+
+
+def test_g5_catchup_learning_returns_same_review_notes(catchup_workspace):
+    from lib import catchup
+    from lib.learning_records import review_learning_change
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / "learning.md"
+    old = "# Learning\n\n## Recent Learning Activity\n- 2031-05-05 | Trial | shown | me\n"
+    new = old.replace("| shown | me", "| disputed | me | shown")
+    path.write_text(old)
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(new)
+    result = catchup.write(run_id=run["run_id"], target="state/learning.md",
+                           expected_revision=run["revisions"]["state/learning.md"], input_path=str(draft))
+    assert result["outcome"] == "saved", result
+    assert result["notes"] == review_learning_change(old, path.read_text())[1]
+    assert "progress: use the newest standing result of this Goal" in result["notes"]
+
+
+def test_g5_catchup_skipped_step_number_and_dispute_share_notes(catchup_workspace):
+    from lib import catchup
+    from lib.learning_records import review_learning_change
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / "learning.md"
+    old = ("# Learning\n## Roadmaps\n### R1 | Garden | active | 1\n- Stage S1: One\n- Stage S2: Two\n"
+           "| Step | Role | I can show | Proof | After | Use | Size | Cost |\n|---|---|---|---|---|---|---|---|\n"
+           "| S1.1 | core | One | Proof | - | - | 1h | - |\n| S2.1 | core | Two | Proof | - | - | 1h | - |\n"
+           "\n## Recent Learning Activity\n- 2031-05-05 | Trial | shown | me\n")
+    new = old.replace("S1.1 | core", "S1.1 | replaced by S1.5").replace(
+        "| S2.1 | core", "| S1.5 | core | Five | Proof | - | - | 1h | - |\n| S2.1 | core").replace(
+        "| shown | me", "| disputed | me | shown")
+    path.write_text(old)
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(new)
+    result = catchup.write(run_id=run["run_id"], target="state/learning.md",
+                           expected_revision=run["revisions"]["state/learning.md"], input_path=str(draft))
+    assert result["outcome"] == "saved", result
+    assert result["notes"] == review_learning_change(old, path.read_text())[1]
+    assert any("Next free number" in note for note in result["notes"])
+    assert "progress: use the newest standing result of this Goal" in result["notes"]
+
+
+def test_g25_shared_result_is_activity_for_each_roadmap(tmp_path):
+    _goals(tmp_path)
+    _roadmaps(tmp_path, ("R1", "First", "active", None, [], []),
+              ("R2", "Second", "active", None, [], []),
+              results=("- 2031-05-11 | R1/S1.1, R2/S1.1 Trial | shown | me",))
+    assert "Decide R1:" in _decisions(tmp_path, date(2031, 6, 10))
+    assert "Decide R2:" in _decisions(tmp_path, date(2031, 6, 10))
+    path = tmp_path / "state" / "learning.md"
+    path.write_text(path.read_text().replace("| shown |", "| disputed |"))
+    assert "Decide R1:" not in _decisions(tmp_path, date(2031, 6, 10))
+    assert "Decide R2:" not in _decisions(tmp_path, date(2031, 6, 10))
+
+
+@pytest.mark.parametrize("target", ["learning.md", "learning_library.md", "goals.md"])
+@pytest.mark.parametrize("reason", ["another Catch-up owns this ledger", "lock must be an ordinary unlinked file"])
+def test_g18_catchup_busy_and_unsafe_locks_refuse_without_writes(catchup_workspace, monkeypatch, target, reason):
+    from catchup_core.session_lock import SessionBusy
+    from lib import catchup
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / target
+    if not path.is_file():
+        path.write_text(_library() if target == "learning_library.md" else "# Learning\n")
+    old = path.read_bytes()
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(old.decode() + "\n# changed\n")
+    def fail(*args, **kwargs):
+        raise SessionBusy(reason)
+    monkeypatch.setattr("catchup_core.session_lock.publication_fences", fail)
+    result = catchup.write(run_id=run["run_id"], target=f"state/{target}",
+                           expected_revision=run["revisions"][f"state/{target}"], input_path=str(draft))
+    assert result["outcome"] == "refused" and reason in result["reason"] and "nothing was written" in result["reason"]
+    assert path.read_bytes() == old
+
+
+def test_g18_catchup_confirmed_save_survives_post_write_cleanup_failure(catchup_workspace, monkeypatch):
+    from lib import catchup
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / "learning.md"
+    path.write_text("# Learning\n")
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text("# Learning\n# changed\n")
+    monkeypatch.setattr(catchup, "_note_revision", lambda *args: (_ for _ in ()).throw(OSError("notes unavailable")))
+    result = catchup.write(run_id=run["run_id"], target="state/learning.md",
+                           expected_revision=run["revisions"]["state/learning.md"], input_path=str(draft))
+    assert result["outcome"] == "saved" and "notes unavailable" in " ".join(result["notes"])
+    assert path.read_text().endswith("# Learning\n# changed\n")
+
+
+def test_g24_catchup_library_updates_last_updated_only_for_changed_rows(catchup_workspace):
+    from lib import catchup
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / "learning_library.md"
+    old = _library()
+    path.write_text(old)
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    row = next(line for line in old.splitlines() if line.startswith("| LIB-1 | print"))
+    changed = row.replace("open", "lent")
+    draft.write_text(f"<<<<<<< FIND\n{row}\n=======\n{changed}\n>>>>>>> END\n")
+    result = catchup.write(run_id=run["run_id"], target="state/learning_library.md",
+                           expected_revision=run["revisions"]["state/learning_library.md"], input_path=str(draft), edit=True)
+    assert result["outcome"] == "saved", result
+    assert path.read_text() == old.replace("2031-04-01", date.today().isoformat(), 1).replace(row, changed)
+
+
+def test_g1_catchup_first_library_save_calls_creation_guard(catchup_workspace, monkeypatch):
+    from lib import catchup, learning_library
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(learning_library._template())
+    seen = []
+    def guard(path, *, in_run=False):
+        seen.append((path, in_run))
+        return "A library existed before and its file is missing here. Wait for OneDrive, or restore it from a backup. Nothing was created."
+    monkeypatch.setattr(learning_library, "check_library_creation", guard)
+    result = catchup.write(run_id=run["run_id"], target="state/learning_library.md", input_path=str(draft))
+    assert result["outcome"] == "refused" and "Nothing was created" in result["reason"]
+    assert seen == [(root, True)] and not (root / "state" / "learning_library.md").exists()
+
+
+def test_g1_catchup_first_library_save_accepts_template_only(catchup_workspace, monkeypatch):
+    from types import SimpleNamespace
+    from lib import catchup, learning_library
+    import handoff
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    monkeypatch.setattr(handoff, "verify", lambda *args, **kwargs: SimpleNamespace(status="verified", message="verified"))
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text("# arbitrary\n")
+    result = catchup.write(run_id=run["run_id"], target="state/learning_library.md", input_path=str(draft))
+    assert result["outcome"] == "refused" and "template" in result["reason"]
+    assert not (root / "state" / "learning_library.md").exists()
+    draft.write_text(learning_library._template())
+    result = catchup.write(run_id=run["run_id"], target="state/learning_library.md", input_path=str(draft))
+    assert result["outcome"] == "saved", result
+    assert (root / "state" / "learning_library.md").exists()
+
+
+def test_g5_catchup_workflow_tells_artha_to_act_on_notes():
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "config" / "workflow" / "catchup.md").read_text()
+    assert "If write returns notes, do what they say before you go on." in text
+
+
+@pytest.mark.parametrize("target", ["learning.md", "learning_library.md", "goals.md"])
+def test_g17_catchup_sync_and_unreadable_handoff_keep_real_reasons(catchup_workspace, monkeypatch, target):
+    from lib import catchup, state_writer
+    import handoff
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / target
+    if not path.is_file():
+        path.write_text(_library() if target == "learning_library.md" else "# Learning\n")
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(path.read_text() + "\n# changed\n")
+    def conflict(*args, **kwargs):
+        raise state_writer.StateWriteConflict("sync conflict: synthetic")
+    monkeypatch.setattr(state_writer, "write", conflict)
+    result = catchup.write(run_id=run["run_id"], target=f"state/{target}",
+                           expected_revision=run["revisions"][f"state/{target}"], input_path=str(draft))
+    assert result["outcome"] == "refused" and "sync conflict: synthetic" in result["reason"]
+    if target == "goals.md":
+        assert "Goal file changed" in result["reason"]
+    def unreadable():
+        raise ValueError("handoff record unreadable")
+    monkeypatch.setattr(handoff, "open_run_message", unreadable)
+    monkeypatch.setattr(state_writer, "write", lambda *args, **kwargs:
+                        (_ for _ in ()).throw(state_writer.StateWriteConflict("handoff record unreadable")))
+    result = catchup.write(run_id=run["run_id"], target=f"state/{target}",
+                           expected_revision=run["revisions"][f"state/{target}"], input_path=str(draft))
+    assert result["outcome"] == "refused" and "handoff record unreadable" in result["reason"]
+    assert "nothing was written" in result["reason"]
+
+
+def test_review_refused_learning_write_has_no_notes(catchup_workspace, monkeypatch):
+    from lib import catchup, learning_records
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / "learning.md"
+    path.write_text("# Learning\n")
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text("# Learning\n# changed\n")
+    monkeypatch.setattr(learning_records, "review_learning_change", lambda *args, **kwargs:
+                        (["synthetic refusal"], ["synthetic note"]))
+    result = catchup.write(run_id=run["run_id"], target="state/learning.md",
+                           expected_revision=run["revisions"]["state/learning.md"], input_path=str(draft))
+    assert result == {"outcome": "refused", "reason": "synthetic refusal"}
+
+
+def test_review_goal_validation_refusal_is_not_a_file_conflict(catchup_workspace, monkeypatch):
+    from lib import catchup
+    import goals_writer
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text("# changed\n")
+    monkeypatch.setattr(goals_writer, "check_goals_change", lambda *args, **kwargs: ["invalid status"])
+    result = catchup.write(run_id=run["run_id"], target="state/goals.md",
+                           expected_revision=run["revisions"]["state/goals.md"], input_path=str(draft))
+    assert result == {"outcome": "refused", "reason": "invalid status"}
+
+
+@pytest.mark.parametrize("phase", ["backup", "backup_value", "revision"])
+def test_review_backup_refuses_but_revision_failure_keeps_saved(catchup_workspace, monkeypatch, phase):
+    import checkpoint
+    from lib import catchup
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    target = "learning_library.md" if phase == "revision" else "learning.md"
+    path = root / "state" / target
+    old = _library() if phase == "revision" else "# Learning\n"
+    path.write_text(old)
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(old.replace("open", "lent") if phase == "revision" else old + "# changed\n")
+    old = path.read_bytes()
+    if phase.startswith("backup"):
+        def backup(*args):
+            raise (ValueError if phase == "backup_value" else OSError)("backup copy failed")
+        monkeypatch.setattr(catchup, "_keep_before_replacing", backup)
+    else:
+        original = checkpoint.record_write
+        def record(*args, **kwargs):
+            if kwargs.get("result") == "saved":
+                raise OSError("revision record failed")
+            return original(*args, **kwargs)
+        monkeypatch.setattr(checkpoint, "record_write", record)
+    result = catchup.write(run_id=run["run_id"], target=f"state/{target}",
+                           expected_revision=run["revisions"][f"state/{target}"], input_path=str(draft))
+    if phase.startswith("backup"):
+        assert result["outcome"] == "refused" and "backup copy failed" in result["reason"]
+        assert "nothing was written" in result["reason"] and path.read_bytes() == old
+    else:
+        assert result["outcome"] == "saved" and result["notes"] == ["after saved: revision record failed"]
+        assert path.read_bytes() != old
+
+
+def test_review_library_size_warning_is_a_note_not_a_refusal(catchup_workspace):
+    from lib import catchup
+    from lib.learning_library import WARN_BYTES
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    path = root / "state" / "learning_library.md"
+    old = _library()
+    path.write_text(old)
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(old.replace("## Items", "x" * (WARN_BYTES + 1) + "\n\n## Items"))
+    result = catchup.write(run_id=run["run_id"], target="state/learning_library.md",
+                           expected_revision=run["revisions"]["state/learning_library.md"], input_path=str(draft))
+    assert result["outcome"] == "saved", result
+    assert result["notes"] == ["library passes 2 MiB"]
+
+
+def test_review_library_creation_guard_receives_admitted_run(catchup_workspace, monkeypatch):
+    from lib import catchup, learning_library
+
+    root, _ = catchup_workspace
+    config = Path(catchup.__file__).resolve().parents[2] / "config" / "state_registry.yaml"
+    (root / "config" / "state_registry.yaml").write_bytes(config.read_bytes())
+    run = catchup.start()
+    draft = Path(run["run_dir"]) / "draft.md"
+    draft.write_text(learning_library._template())
+    seen = []
+    def guard(path, *, in_run=False):
+        seen.append((path, in_run))
+        return None
+    monkeypatch.setattr(learning_library, "check_library_creation", guard)
+    result = catchup.write(run_id=run["run_id"], target="state/learning_library.md", input_path=str(draft))
+    assert result["outcome"] == "saved", result
+    assert seen == [(root, True)]
+
+
+@pytest.mark.parametrize("target", ["state/learning.md", "state/learning_library.md", "state/goals.md", "state/memory.md"])
+@pytest.mark.parametrize("failure", ["read", "write"])
+def test_revision_note_io_failure_keeps_saved_with_one_warning(tmp_path, monkeypatch, target, failure):
+    from types import SimpleNamespace
+    from lib import catchup, state_writer
+
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "start.json").write_text('{"revisions":{}}', encoding="utf-8")
+    monkeypatch.setattr(catchup, "_run_dir", lambda run_id: run)
+    if failure == "read":
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            if path == run / "start.json":
+                raise OSError("revision read failed")
+            return original(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "read_text", read)
+    else:
+        monkeypatch.setattr(state_writer, "write_atomic", lambda *args, **kwargs: SimpleNamespace(success=False))
+    result = {"outcome": "saved", "revision": "abc123"}
+    assert catchup._note_revision("synthetic", target, result) == {
+        "outcome": "saved", "revision": "abc123",
+        "notes": ["after saved: revision note failed: revision read failed" if failure == "read" else
+                  "after saved: could not write start.json revision"],
+    }

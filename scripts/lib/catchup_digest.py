@@ -162,7 +162,7 @@ def _unreadable_lines(numbers) -> str:
 
 
 def _roadmap_data(root: Path) -> tuple[list, dict[str, date], list[int]]:
-    from lib.learning_records import parse_results, parse_roadmaps
+    from lib.learning_records import _named_steps, parse_results, parse_roadmaps
 
     text = (root / "state" / "learning.md").read_text(encoding="utf-8")
     roadmaps, roadmap_errors = parse_roadmaps(text)
@@ -170,10 +170,13 @@ def _roadmap_data(root: Path) -> tuple[list, dict[str, date], list[int]]:
     dates: dict[str, date] = {}
     for result in results:
         match = _ROADMAP_RESULT.match(result.subject)
-        if match and result.date and result.word != "disputed":
-            identity = match[0]
-            if identity not in dates or result.date > dates[identity]:
-                dates[identity] = result.date
+        identities = {key.split("/")[0] for key in _named_steps(result, roadmaps)}
+        if match:
+            identities.add(match[0])
+        if result.date and result.word != "disputed":
+            for identity in identities:
+                if identity not in dates or result.date > dates[identity]:
+                    dates[identity] = result.date
     return roadmaps, dates, sorted({line for line, _ in [*roadmap_errors, *result_errors]})
 
 
