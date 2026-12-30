@@ -77,7 +77,7 @@ alert_thresholds:
   connector_stale_hours: 18
   connector_critical_hours: 72
   open_item_overdue_days: 1
-  goal_no_progress_days: 14
+  goal_no_progress_days: 30
 
 # backup:                              # Optional; omit to preserve all encrypted defaults
 #   state_files:

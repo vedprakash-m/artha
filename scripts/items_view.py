@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from lib.cli_base import StrictArgumentParser
+from lib.catchup_digest import _CLOSED
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _ARTHA_DIR = _SCRIPTS_DIR.parent
@@ -173,11 +174,11 @@ def _format_standard(
     if filter_status:
         visible = [i for i in visible if i.get("status", "") == filter_status]
     else:
-        visible = [i for i in visible if i.get("status", "open") != "done"]
+        visible = [i for i in visible if i.get("status", "open").lower() not in _CLOSED]
 
     open_count = sum(1 for i in items if i.get("status") == "open")
     deferred_count = sum(1 for i in items if i.get("status") == "deferred")
-    done_count = sum(1 for i in items if i.get("status") == "done")
+    done_count = sum(1 for i in items if i.get("status", "").lower() in _CLOSED)
 
     lines = [
         "## Open Items",

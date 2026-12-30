@@ -89,3 +89,16 @@ def test_main_cli_modes_and_missing_file(tmp_path, monkeypatch, capsys):
         with patch.object(sys, "argv", argv):
             assert iv.main() == 0
         assert expected in capsys.readouterr().out
+
+
+def test_normal_list_hides_all_digest_closed_statuses_and_keeps_explicit_done():
+    from lib.catchup_digest import _CLOSED
+    statuses = ("done", "closed", "expired", "not_proceeding", "cancelled", "deferred", "blocked", "open")
+    items = [{"id": f"OI-{i:03}", "status": status, "priority": "P1", "description": status}
+             for i, status in enumerate(statuses, 1)]
+    standard = iv._format_standard(items)
+    for item in items:
+        assert (item["id"] in standard) == (item["status"] not in _CLOSED)
+    assert "Resolved: 5" in standard
+    explicit = iv._format_standard(items, filter_status="done")
+    assert "OI-001" in explicit and "OI-002" not in explicit

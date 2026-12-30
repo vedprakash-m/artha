@@ -460,6 +460,69 @@ def test_full_windows_store_cleans_only_unpublished_generation(tmp_path, monkeyp
     assert vault.read(name) == payload
 
 
+def test_failure_before_a_save_starts_restores_the_registry_and_keeps_the_credential(store, tmp_path, monkeypatch):
+    from catchup_core.recovery_registry import snapshot
+
+    vault, _backend = store
+    vault.write('msgraph.personal', {'fixture': 'current'})
+    before = snapshot('personal', root=tmp_path / 'local', require_review=False)['entries']
+
+    def refuse(*_args):
+        raise credentials.CredentialError('synthetic clean-up failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault, '_recover_pending', refuse)
+        with pytest.raises(credentials.CredentialError, match='synthetic clean-up failure'):
+            vault.write('msgraph.personal', {'fixture': 'replacement'})
+    assert snapshot('personal', root=tmp_path / 'local', require_review=False)['entries'] == before
+    assert vault.read('msgraph.personal') == {'fixture': 'current'}
+
+
+def test_full_store_on_delete_is_reported_even_when_the_head_cannot_be_read_again(store, monkeypatch):
+    vault, _backend = store
+    vault.write('msgraph.personal', {'fixture': 'current'})
+    read_head = vault._head
+
+    def full(*_args):
+        def unreadable(*_args):
+            raise credentials.CredentialError('synthetic read failure')
+
+        monkeypatch.setattr(vault, '_head', unreadable)
+        raise credentials.CredentialStoreFull
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault, '_set', full)
+        with pytest.raises(credentials.CredentialStoreFull):
+            vault.delete('msgraph.personal')
+    monkeypatch.setattr(vault, '_head', read_head)
+    assert vault.read('msgraph.personal') == {'fixture': 'current'}
+
+
+def test_registry_cancel_refuses_a_second_cancel_and_repairs_a_leftover(tmp_path):
+    from catchup_core.recovery_registry import RegistryError, mutation, snapshot
+
+    record = ('personal', 'credential', credentials.SERVICE, 'msgraph.personal')
+
+    def entry():
+        found, = snapshot('personal', root=tmp_path, require_review=False)['entries']
+        return found['state'], found['generation']
+
+    with mutation(*record, 'one', root=tmp_path):
+        pass
+    with mutation(*record, 'two', root=tmp_path) as cancel:
+        cancel('one', False, False)
+        with pytest.raises(RegistryError, match='superseded'):
+            cancel('two', False, False)
+    assert entry() == ('active', 'one')
+
+    with pytest.raises(ValueError, match='synthetic interruption'), mutation(*record, 'four', root=tmp_path):
+        raise ValueError('synthetic interruption')
+    assert entry() == ('pending', 'four')
+    with mutation(*record, 'five', root=tmp_path) as cancel:
+        cancel('one', False, False)
+    assert entry() == ('active', 'one')
+
+
 @pytest.mark.parametrize('head_state', ['published', 'unreadable', 'cleanup_failed', 'absent'])
 def test_full_store_cleanup_requires_readable_unchanged_head(tmp_path, monkeypatch, head_state):
     from catchup_core.recovery_registry import snapshot

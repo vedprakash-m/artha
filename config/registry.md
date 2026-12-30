@@ -40,6 +40,10 @@ Run `/health` to validate each component is present and passes its self-check.
 | `scripts/upgrade.py` | Non-destructive version upgrade detector | ✅ Operational | — |
 | `scripts/migrate.py` | Best-effort migration from settings.md → user_profile.yaml | ✅ Operational | — |
 | `scripts/profile_loader.py` | Cached singleton accessor for user_profile.yaml | ✅ Operational | — |
+| `scripts/learning_records.py` | Learning result edits, roadmap planning, costs, checks and library commands | ✅ Operational | — |
+| `scripts/lib/learning_records.py` | Learning result and roadmap parsing, proof, scheduling and save checks | ✅ Operational | — |
+| `scripts/lib/learning_library.py` | Library search, counts, access dates and guarded list import | ✅ Operational | — |
+| `scripts/lib/learning_news.py` | News matching and monthly Learning paragraph helpers | ✅ Operational | — |
 
 ### Script Health Checks
 ```bash
@@ -119,6 +123,7 @@ python3 scripts/vault_hook.py session-start   # prints a warning only if decrypt
 | Memory | `state/memory.md` | low | no | ✅ Created — preferences, decisions, corrections |
 | Boundary | `state/boundary.md` | low | no | ✅ Created — weekly work-life metrics |
 | Learning | `state/learning.md` | low | no | ✅ Created — monthly learning target tracking |
+| Learning library | `state/learning_library.md` | low | no | ⏳ Template — books, courses, copies and modules |
 | Social | `state/social.md` | low | no | ✅ Created — birthday/occasion/greeting log |
 | Digital | `state/digital.md` | low | no | ✅ Created — subscription ledger, security alerts |
 | Occasions | `state/occasions.md` | high | yes | Annual dates, birthdays, anniversaries, deadlines |

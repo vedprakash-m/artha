@@ -39,6 +39,7 @@ state_files:
   - state/inbox.md
   - state/dashboard.md
   - state/learning.md
+  - state/learning_library.md
   - state/travel.md
   - state/relationships.md
   - state/wellness.md

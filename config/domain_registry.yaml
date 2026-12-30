@@ -375,6 +375,10 @@ domains:
     requires_connectors: []
     optional_connectors: []
     auto_enable_when: []
+    routing_keywords:
+      - course completion
+      - certificate of completion
+      - course enrollment
 
   shopping:
     label: "Shopping"

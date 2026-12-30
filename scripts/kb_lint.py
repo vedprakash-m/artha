@@ -412,6 +412,8 @@ def _check_p2_staleness(
 def _check_p3_todos(path: Path, domain: str) -> list[LintFinding]:
     """P3: Scan the entire file body for TODO/TBD/PLACEHOLDER markers."""
     findings: list[LintFinding] = []
+    if domain == "learning_library":
+        return findings
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:

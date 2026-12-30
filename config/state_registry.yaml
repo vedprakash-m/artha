@@ -241,7 +241,14 @@ state_files:
     owner_agent: "pipeline"
     write_frequency: "user-triggered"
     backup_tier: "gfs-standard"
-    max_staleness_hours: 168
+    max_staleness_hours: 2160
+    sensitivity: "low"
+
+  - path: "state/learning_library.md"
+    owner_agent: "pipeline"
+    write_frequency: "user-triggered"
+    backup_tier: "gfs-standard"
+    max_staleness_hours: 0
     sensitivity: "low"
 
   - path: "state/travel.md"

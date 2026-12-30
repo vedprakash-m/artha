@@ -511,14 +511,16 @@ def _new_record() -> dict[str, Any]:
     }
 
 
-def _write_digest(directory: Path, evidence: Path, root: Path) -> str | None:
+def _write_digest(directory: Path, evidence: Path, root: Path, local_date: str | None = None,
+                  coverage=None) -> str | None:
     from lib import catchup_digest
     from lib.state_writer import write_atomic
     if not evidence.is_file():
         return None
     try:
         path = directory / "digest.md"
-        if not write_atomic(path, catchup_digest.build(evidence, root)).success:
+        text = catchup_digest.build(evidence, root, local_date=local_date, coverage=coverage)
+        if not write_atomic(path, text).success:
             raise OSError("digest could not be written")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return f"unavailable ({type(exc).__name__}); read the evidence instead"
@@ -681,7 +683,7 @@ def start(*, take_over: bool = False) -> dict[str, Any]:
         ))
         _propose(run)
         evidence = Path(collected.get("evidence_path") or directory / "evidence.jsonl")
-        digest = _write_digest(directory, evidence, root)
+        digest = _write_digest(directory, evidence, root, run["local_date"], coverage=collected.get("results", {}))
         # One read gives both what ``finish`` compares with and the revisions the model may replace.
         observed, revisions = _observe(root)
         changed = {name for name in expected.keys() | observed.keys() if expected.get(name) != observed.get(name)}
@@ -799,12 +801,45 @@ def _write(*, run_id: str, target: str, expected_revision: str | None = None,
                 if path.suffix == ".age":
                     text = apply_edits(vault.read(name), text)
                 else:
-                    text = apply_edits(path.read_bytes().decode("utf-8"), text)
+                    current = path.read_bytes().decode("utf-8")
+                    try:
+                        text = apply_edits(current, text)
+                    except ValueError:
+                        if path.parent != _root() / "state" or path.name.casefold() != "learning.md":
+                            raise
+                        from lib.learning_records import retry_heading_edits
+                        retried = retry_heading_edits(current, text)
+                        if retried is None:
+                            raise
+                        text = retried
             if path.parent == _root() / "state" and path.name.casefold() == "open_items.md":
                 target = "state/open_items.md"
                 record = checkpoint.require_current(run_id)
                 current = path.read_text(encoding="utf-8") if path.is_file() else ""
                 state_writer.check_open_item_changes(path, current, text, record["start_refs"])
+            if path.parent == _root() / "state" and path.name.casefold() == "goals.md":
+                from goals_writer import check_goals_change
+                current = path.read_bytes().decode("utf-8") if path.is_file() else ""
+                errors = check_goals_change(current, text, catchup=True)
+                if errors:
+                    raise ValueError("; ".join(errors))
+            if path.parent == _root() / "state" and path.name.casefold() == "learning.md":
+                from datetime import date
+                from lib.learning_records import check_learning_change, drop_repeated_results, with_updated_date
+                current = path.read_bytes().decode("utf-8") if path.is_file() else ""
+                if text != current:
+                    text = drop_repeated_results(current, text)
+                    errors = check_learning_change(current, text)
+                    if errors:
+                        raise ValueError("; ".join(errors))
+                    if text != current:
+                        text = with_updated_date(text, date.today())
+            if path.parent == _root() / "state" and path.name.casefold() == "learning_library.md":
+                from lib.learning_library import check_library_change
+                current = path.read_bytes().decode("utf-8") if path.is_file() else ""
+                errors = check_library_change(current, text)
+                if errors:
+                    raise ValueError("; ".join(errors))
             if path.suffix == ".age":
                 from catchup_core.vault import VaultConflict, VaultError, VaultUncertain
                 from foundation import get_age_vault

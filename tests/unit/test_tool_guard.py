@@ -1823,6 +1823,68 @@ def test_pending_handoff_safe_exact_read_forms(monkeypatch, tmp_path, command):
     assert tg.decide(bash(command), domains=D) is None
 
 
+@pytest.mark.parametrize("tool", ["bash", "powershell"])
+def test_pending_learning_read_forms_and_refusals(monkeypatch, tmp_path, tool):
+    import _bootstrap
+
+    script = tmp_path / "scripts" / "learning_records.py"
+    script.parent.mkdir()
+    script.write_text("", encoding="utf-8")
+    monkeypatch.setattr(tg, "_workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(tg, "_pending_handoff_active", lambda: True)
+    home = tmp_path / "home"
+    windows = home / ".artha-venvs" / ".venv-win" / "Scripts" / "python.exe"
+    mac = home / ".artha-venvs" / ".venv" / "bin" / "python"
+    for interpreter in (windows, mac):
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_bytes(b"")
+        (interpreter.parent.parent / "pyvenv.cfg").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    if tool == "powershell" and os.name == "nt":
+        interpreter = windows
+        form = r'& "$env:USERPROFILE\.artha-venvs\.venv-win\Scripts\python.exe"'
+    elif tool == "bash":
+        interpreter = mac
+        form = "~/.artha-venvs/.venv/bin/python"
+    else:
+        interpreter = Path(sys.executable)
+        form = f'& "{interpreter}"'
+    monkeypatch.setattr(_bootstrap, "_venv_python", lambda: str(interpreter))
+    def decide(arguments, path="scripts/learning_records.py"):
+        return tg.decide({"tool_name": tool, "tool_input": {"command": f"{form} {path} {arguments}"}}, domains=D)
+
+    allowed = [
+        "next", "next --minutes 45", "week --from 2031-06-01 --to 2031-06-07",
+        'week --from 2031-06-01 --to 2031-06-07 --busy "2031-06-02 10:00-10:30"'
+        ' --busy "2031-06-03 12:15-13:30"',
+        "cost R1", "cost R12", "check", 'find "drainage lab"', 'find "drainage lab" --page 2',
+        'find ""', 'find "" --page 2', "find ''",
+        "count", "count --year 2031", "count --since 2031-06-01",
+        "count --year 2031 --since 2031-06-01", "count --since 2031-06-01 --year 2031",
+    ]
+    for arguments in allowed:
+        assert decide(arguments) is None, arguments
+    if tool == "bash":
+        assert decide("next", "./scripts/learning_records.py")
+        assert decide("next", "scripts/learning_records.py.evil")
+    for arguments in [
+        "edit", "find --files LIB-2/3", 'find "--files"', 'find "--files" --page 2',
+        "set LIB-3 --status finished", "add-list --save ABC",
+        "next --minutes 0", "next --minutes -1", "next --extra", "next --minutes 1 --extra",
+        "week --from 2031-06-01", "week --from 2031-02-30 --to 2031-06-07",
+        "week --from 2031-06-01 --to 2031-06-07 --busy 2031-06-02",
+        'week --from 2031-06-01 --to 2031-06-07 --busy "2031-06-02 10:00-10:30\nextra"',
+        'week --from 2031-06-01 --to 2031-06-07 --busy "2031-06-02 25:00-10:30"',
+        "cost R0x", "cost r1", "check --extra", 'find "words" --page 0', 'find "words" --extra',
+        'find "words" --page 2 --page 3', 'find "words; echo bad"', 'find "words && echo bad"',
+        'find "words | cat"', 'find "words > output"', 'find "$(whoami)"', 'find "words`id`"',
+        "find words", "count --year nope", "count --since 2031-02-30", "count --year 2031 --year 2031",
+        "count --extra", "next; echo bad", "next && echo bad", "next | cat", "next > output",
+    ]:
+        assert decide(arguments), arguments
+
+
 def test_missing_manifest_without_pending_evidence_uses_normal_rules(
     monkeypatch, tmp_path
 ):

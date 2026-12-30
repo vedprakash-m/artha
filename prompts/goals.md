@@ -27,7 +27,7 @@ During catch-up, scan all processed emails for goal-relevant signals:
 🟡 **STANDARD**:
 - Goal milestone reached (e.g., savings target hit)
 - Goal at risk (e.g., unexpected expense threatens savings goal)
-- Goal deadline approaching (within 30 days)
+- Goal deadline approaching (within 30 days), only when someone else set the date
 
 ## Briefing Format (Goal Pulse)
 ```
@@ -35,7 +35,8 @@ During catch-up, scan all processed emails for goal-relevant signals:
 [GOAL NAME]    ████████░░  80%  ON TRACK  ↑
 [GOAL NAME]    ████░░░░░░  40%  AT RISK   →
 ```
-Frequency: include in every briefing. If no goals defined, show "(no goals set — use 'show me how to set goals')".
+Follow `## Goals in this Briefing` in the digest; it has already applied the dates. Use the §8.2 Goal Briefing rule for Goal Pulse and every other mention.
+If no goals are defined, show "(no goals set — use 'show me how to set goals')" only when asked.
 
 ## Bar Scale
 - `░░░░░░░░░░` = 0%
@@ -46,10 +47,10 @@ Frequency: include in every briefing. If no goals defined, show "(no goals set �
 ## Directives for Artha Goal Intelligence
 
 ### Directive 1 — Goal Creation (F13.1)
-When the user defines a new goal through conversation, propose the full structured entry for confirmation per UX §8.1: infer goal type (outcome/habit/milestone), suggest metrics, identify data sources. On confirmation, update the Markdown table in `state/goals.md` AND call `goals_writer.py --create` with the structured fields (id, title, type, category, target-date, and metric flags if applicable).
+When the user defines a new goal through conversation, propose the full structured entry for confirmation per UX §8.1: infer goal type (outcome/habit/milestone), suggest metrics, identify data sources. On confirmation, call `goals_writer.py --create` with the structured fields (id, title, type, category, target-date, and metric flags if applicable). The YAML fields are the record; update the Markdown table only during a Catch-up, in the same write.
 
 ### Directive 2 — OI → Goal Inference
-During cross-domain reasoning (Step 8), scan `open_items.md` for any open OIs that advance an active goal. Mention connections in the briefing narrative. Do not modify `open_items.md`.
+During cross-domain reasoning (Step 8), scan `open_items.md` for any open OIs that advance an active goal. Mention connections only under the Briefing rule above. Do not modify `open_items.md`.
 
 ### Directive 3 — Table → YAML Coordination
-When updating goal data in the Markdown tables (progress, status changes, next actions), also call `goals_writer.py --update G-NNN --field value` for each changed YAML field. The LLM owns Markdown tables; the script owns YAML frontmatter. Both layers must stay in sync.
+The YAML fields are the record. Outside a Catch-up, use real update flags, for example `goals_writer.py --update G-NNN --next-action "Compare two samples" --target-date 2031-06-20`; do not edit the Markdown table. During a Catch-up, update the table only in the same write as the YAML.

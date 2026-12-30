@@ -918,9 +918,9 @@ _START_HOOK = """
 def during(**kwargs): {during}
 skill_runner.main = during
 digest = catchup._write_digest
-def after(*args):
+def after(*args, **kwargs):
     {after}
-    return digest(*args)
+    return digest(*args, **kwargs)
 catchup._write_digest = after
 real, calls = catchup._snapshot, []
 def counted(folder):
@@ -1411,6 +1411,163 @@ def test_edit_saves_a_long_file_and_refuses_without_changing_it(install):
     newline = "\r\n" if b"\r\n" in before else "\n"
     assert goals.read_bytes().decode() == before.decode().replace(line + newline, f"{line}{newline}- Changed.{newline}")
     _finish(install, run)
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_learning_result_and_goal_sprint_guards_apply_to_both_catchup_inputs(install, edit):
+    from lib import catchup
+
+    goal = {"id": "G-001", "status": "active", "target_date": "2031-06-30"}
+    sprint = {"id": "s1", "goal_ref": "G-001", "start": "2031-06-01", "end": "2031-06-20", "status": "active"}
+    old_goal = "---\n" + yaml.safe_dump({"schema_version": "1.1", "domain": "goals", "last_updated": "2026-12-22",
+                                         "goals": [goal], "sprints": [sprint]}, sort_keys=False) + "---\n# Goals\n"
+    goals = install.root / "state" / "goals.md"
+    goals.write_text(old_goal, encoding="utf-8")
+    learning = install.root / "state" / "learning.md"
+    old_learning = "---\nlast_updated: 2026-12-22\n---\n# Learning\n\n## Recent Learning Activity\nanchor\n"
+    learning.write_text(old_learning, encoding="utf-8")
+    run = _ready(install)
+
+    def save(target, old, new, revision):
+        body = _edit(old, new) if edit else new
+        return install.call("first", ["write", "--run-id", run["run_id"], "--target", target, "--expected-revision",
+                                      revision, *(["--edit"] if edit else [])], stdin=body)
+
+    bad_goal = old_goal.replace("2031-06-30", "2031-06-15")
+    revision = run["revisions"]["state/goals.md"]
+    code, refused = save("state/goals.md", "  target_date: '2031-06-30'", "  target_date: '2031-06-15'\n", revision) if edit else save("state/goals.md", old_goal, bad_goal, revision)
+    assert code == 20 and refused["outcome"] == "refused" and goals.read_text() == old_goal
+    good_goal = bad_goal.replace("  end: '2031-06-20'\n  status: active",
+                                 "  end: '2031-06-20'\n  status: complete")
+    if edit:
+        blocks = (_edit("  target_date: '2031-06-30'", "  target_date: '2031-06-15'\n")
+                  + _edit("  end: '2031-06-20'\n  status: active", "  end: '2031-06-20'\n  status: complete\n"))
+        code, saved = install.call("first", ["write", "--run-id", run["run_id"], "--target", "state/goals.md",
+                                             "--expected-revision", revision, "--edit"], stdin=blocks)
+    else:
+        code, saved = save("state/goals.md", old_goal, good_goal, revision)
+    assert code == 0 and saved["outcome"] == "saved", saved
+    assert "status: complete" in goals.read_text()
+    line = "- 2031-05-05 | R1/S1.1 Café | shown | table |"
+    revision = run["revisions"].get("state/learning.md")
+    if revision is None:
+        from lib.state_writer import _token_for_bytes
+        revision = _token_for_bytes(learning, learning.read_bytes()).revision
+    code, saved = save("state/learning.md", "anchor", "anchor\n" + line + "\n", revision) if edit else save("state/learning.md", old_learning, old_learning.replace("anchor\n", "anchor\n" + line + "\n"), revision)
+    assert code == 0 and saved["outcome"] == "saved", saved
+    assert catchup.apply_edits(old_learning, _edit("anchor", "anchor\n" + line + "\n")).split("---\n", 2)[2] == learning.read_text().split("---\n", 2)[2]
+    assert "last_updated: 2026-12-22" not in learning.read_text()
+    code, again = save("state/learning.md", "anchor", "anchor\n" + line + "\n", saved["revision"]) if edit else save("state/learning.md", old_learning, learning.read_text(), saved["revision"])
+    assert code == 0 and again["outcome"] == "unchanged", again
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_catchup_guards_learning_goal_status_sprint_and_heading(install, edit):
+    goal = {"id": "G-001", "title": "Goal", "status": "active", "category": "learning", "target_date": "2031-06-30"}
+    sprint = {"id": "s1", "goal_ref": "G-001", "status": "active", "start": "2031-06-01", "end": "2031-06-20"}
+    old = "---\n" + yaml.safe_dump({"schema_version": "1.1", "domain": "goals", "last_updated": "2026-12-22",
+                                    "goals": [goal], "sprints": [sprint]}, sort_keys=False) + "---\n"
+    goals = install.root / "state" / "goals.md"
+    goals.write_text(old)
+    learning = install.root / "state" / "learning.md"
+    learning.write_text("# Learning\nanchor\n")
+    run = _ready(install)
+    def save(target, original, proposed, revision):
+        if edit:
+            import difflib
+            old_lines, new_lines = original.splitlines(keepends=True), proposed.splitlines(keepends=True)
+            blocks = []
+            for tag, i, j, k, l in difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False).get_opcodes():
+                if tag != "equal":
+                    if i == j and i:
+                        blocks.append(_edit(old_lines[i-1].rstrip("\n"), old_lines[i-1] + "".join(new_lines[k:l])))
+                    else:
+                        blocks.append(_edit("".join(old_lines[i:j]).rstrip("\n"), "".join(new_lines[k:l])))
+            body = "".join(blocks)
+        else:
+            body = proposed
+        return install.call("first", ["write", "--run-id", run["run_id"], "--target", target,
+                                      "--expected-revision", revision, *(["--edit"] if edit else [])], stdin=body)
+    for proposed in (old.replace("  status: active\n", "", 1), old.split("sprints:")[0] + "sprints: []\n---\n",
+                     old.replace("sprints:", "- id: G-002\n  title: New\n  status: active\n  category: learning\nsprints:")):
+        code, result = save("state/goals.md", old, proposed, run["revisions"]["state/goals.md"])
+        assert code == 20 and result["outcome"] == "refused" and goals.read_text() == old
+    code, result = save("state/learning.md", learning.read_text(), learning.read_text() +
+                        "- 2031-01-01 | X | shown | me\n", run["revisions"]["state/learning.md"])
+    assert code == 20 and "put the result under" in result["reason"] and learning.read_text() == "# Learning\nanchor\n"
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_catchup_sprint_lost_status_and_middle_heading_retry(install, edit):
+    goal = {"id": "G-001", "title": "Goal", "status": "active", "category": "learning", "target_date": "2031-06-30"}
+    sprint = {"id": "s1", "goal_ref": "G-001", "status": "active", "start": "2031-06-01", "end": "2031-06-20"}
+    old = "---\n" + yaml.safe_dump({"schema_version": "1.1", "domain": "goals", "last_updated": "2026-12-22",
+                                    "goals": [goal], "sprints": [sprint]}, sort_keys=False) + "---\n"
+    goals = install.root / "state" / "goals.md"
+    goals.write_text(old)
+    learning = install.root / "state" / "learning.md"
+    initial = "# Learning\n\nbefore\nanchor\nmiddle\nafter\n\n## Other\nend\n"
+    learning.write_text(initial)
+    run = _ready(install)
+    def save(target, revision, body):
+        return install.call("first", ["write", "--run-id", run["run_id"], "--target", target,
+                                      "--expected-revision", revision, *(["--edit"] if edit else [])], stdin=body)
+    proposed = old.replace("  status: active\n", "  status: dropped\n", 1)
+    proposed = proposed.rsplit("  status: active\n", 1)[0] + proposed.rsplit("  status: active\n", 1)[1]
+    if edit:
+        goal_edit = _edit("  status: active\n  category: learning", "  status: dropped\n  category: learning\n")
+        sprint_edit = _edit("  status: active\n  start: '2031-06-01'", "  start: '2031-06-01'\n")
+        body = goal_edit + sprint_edit
+    else:
+        body = proposed
+    code, refused = save("state/goals.md", run["revisions"]["state/goals.md"], body)
+    assert code == 20 and refused["outcome"] == "refused" and goals.read_text() == old
+    heading = "## Recent Learning Activity"
+    row = "- 2031-05-05 | X | shown | me"
+    block = _edit("anchor\nmiddle", "anchor\n" + heading + "\n" + row + "\nmiddle\n")
+    proposed = initial.replace("anchor\nmiddle\n", "anchor\n" + heading + "\n" + row + "\nmiddle\n")
+    code, saved = save("state/learning.md", run["revisions"]["state/learning.md"], block if edit else proposed)
+    assert code == 0 and saved["outcome"] == "saved"
+    before = learning.read_bytes()
+    code, again = save("state/learning.md", saved["revision"], block if edit else learning.read_text())
+    assert code == 0 and again["outcome"] == "unchanged" and learning.read_bytes() == before
+
+
+def test_same_goal_change_goals_writer_and_catchup_give_same_goal_entry(install, monkeypatch):
+    import goals_writer
+
+    goal = {"id": "G-001", "title": "Goal", "status": "active", "category": "learning", "target_date": "2031-06-30"}
+    old = "---\n" + yaml.safe_dump({"schema_version": "1.1", "domain": "goals", "last_updated": "2026-12-22",
+                                    "goals": [goal]}, sort_keys=False) + "---\n"
+    goals = install.root / "state" / "goals.md"
+    goals.write_text(old)
+    copy = install.root / "copy" / "goals.md"
+    copy.parent.mkdir()
+    copy.write_text(old)
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(install.root / "local"))
+    assert goals_writer.update_goal(copy, "G-001", {"title": "Smaller", "target_date": "2031-06-15",
+                                                   "owner_saw_date": "2031-06-15"}) == 0
+    expected = yaml.safe_load(copy.read_text().split("---")[1])["goals"][0]
+    run = _ready(install)
+    proposed = old.replace("title: Goal", "title: Smaller").replace("2031-06-30", "2031-06-15")
+    code, saved = install.call("first", ["write", "--run-id", run["run_id"], "--target", "state/goals.md",
+                                         "--expected-revision", run["revisions"]["state/goals.md"]], stdin=proposed)
+    assert code == 0 and saved["outcome"] == "saved"
+    assert yaml.safe_load(goals.read_text().split("---")[1])["goals"][0] == expected
+
+
+def test_dropped_goal_own_closed_item_cannot_reopen_for_same_mail_source(install):
+    from lib import state_writer
+
+    path = install.root / "state" / "open_items.md"
+    current = _items().replace("Synthetic commitment", "G-001 Synthetic commitment").replace(
+        "  status: open", "  status: closed\n  source_ref: gmail:synthetic")
+    proposed = current.replace("status: closed", "status: open")
+    with pytest.raises(state_writer.StateWriteConflict, match="cannot reopen"):
+        state_writer.check_open_item_changes(path, current, proposed, {})
+    with pytest.raises(state_writer.StateWriteConflict, match="already belongs"):
+        state_writer.check_open_item_changes(path, current, current + "\n- id: OI-002\n  status: open\n"
+                                             "  source_ref: gmail:synthetic\n", {})
 
 
 def test_damaged_characters_are_refused_and_real_ones_kept():

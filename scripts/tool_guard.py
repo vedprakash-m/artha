@@ -541,7 +541,7 @@ _CATCHUP_SCRIPTS = frozenset({
     "scripts/pipeline.py", "scripts/vault.py", "scripts/write_refusals.py",
     "scripts/preflight.py", "scripts/state_guard.py", "scripts/lib/local_paths.py",
     "scripts/stale_banner.py", "scripts/session_search.py", "scripts/planning_signals.py",
-    "tmp/chat_app_check.py",
+    "scripts/learning_records.py", "tmp/chat_app_check.py",
 })
 
 
@@ -622,6 +622,72 @@ def _non_english_literal(value: str) -> bool:
                for char in value)
 
 
+def _learning_date(value: str) -> bool:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _learning_busy(value: str) -> bool:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}", value):
+        return False
+    try:
+        datetime.strptime(value[:10], "%Y-%m-%d")
+        datetime.strptime(value[11:16], "%H:%M")
+        datetime.strptime(value[17:], "%H:%M")
+        return True
+    except ValueError:
+        return False
+
+
+def _learning_args(args: list[tuple[str, str]]) -> bool:
+    words = [value for value, _quote in args]
+    if not words:
+        return False
+    if words[0] == "next":
+        return len(words) == 1 or (len(words) == 3 and words[1] == "--minutes"
+                                   and re.fullmatch(r"0*[1-9][0-9]*", words[2]) is not None)
+    if words[0] == "week":
+        if (len(words) < 5 or words[1] != "--from" or words[3] != "--to"
+                or not _learning_date(words[2]) or not _learning_date(words[4])):
+            return False
+        return (len(words) - 5) % 2 == 0 and all(
+            words[index] == "--busy" and args[index + 1][1] in {"'", '"'} and _learning_busy(words[index + 1])
+            for index in range(5, len(words), 2)
+        )
+    if words[0] == "cost":
+        return len(words) == 2 and re.fullmatch(r"R[1-9][0-9]*", words[1]) is not None
+    if words[0] == "check":
+        return len(words) == 1
+    if words[0] == "find":
+        if (len(words) < 2 or args[1][1] not in {"'", '"'} or words[1].startswith("-")
+                or not _search_literal(*args[1]) or re.search(r"[;&|<>()]", words[1])):
+            return False
+        return len(words) == 2 or (len(words) == 4 and words[2] == "--page"
+                                   and re.fullmatch(r"0*[1-9][0-9]*", words[3]) is not None)
+    if words[0] == "count":
+        if len(words) == 1:
+            return True
+        if len(words) not in {3, 5}:
+            return False
+        options = {}
+        for index in range(1, len(words), 2):
+            flag, value = words[index:index + 2]
+            if flag in options or flag == "--year" and (not re.fullmatch(r"[0-9]{4}", value) or value == "0000"):
+                return False
+            if flag == "--since" and not _learning_date(value):
+                return False
+            if flag not in {"--year", "--since"}:
+                return False
+            options[flag] = value
+        return True
+    return False
+
+
 def _catchup_command(command: str, *, stdin: bool = False, bash_shell: bool = False) -> bool:
     tokens = _shell_tokens(command, bash_shell=bash_shell, non_english=True)
     words = [value for value, _quote in tokens]
@@ -646,6 +712,11 @@ def _catchup_command(command: str, *, stdin: bool = False, bash_shell: bool = Fa
         return False
     args = words[index + 1:]
     searched = index + 4 if script == "scripts/vault.py" and args[:1] == ["read"] and args[2:3] == ["--find"] else None
+    if script == "scripts/learning_records.py":
+        if words[index].replace("\\", "/") != script:
+            return False
+        if args[:1] == ["find"]:
+            searched = index + 2
     if any(not word.isascii() and position != searched for position, word in enumerate(words)):
         return False
     if bash_shell and any(re.search(r"[$`(){}*?\[\]]", word) for word in args):
@@ -746,6 +817,8 @@ def _catchup_command(command: str, *, stdin: bool = False, bash_shell: bool = Fa
                 and _search_literal(*tokens[index + 1]))
     if script == "scripts/planning_signals.py":
         return args in (["followups"], ["followups", "--limit", "3"])
+    if script == "scripts/learning_records.py":
+        return _learning_args(tokens[index + 1:])
     return (script == "tmp/chat_app_check.py" and (not args or (
         len(args) == 1 and tokens[index + 1][1] in {"'", '"'}
         and re.fullmatch(r"[A-Za-z0-9 .-]+", args[0]) is not None

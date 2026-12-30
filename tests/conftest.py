@@ -113,6 +113,49 @@ def isolated_connector_registry(tmp_path, monkeypatch):
     return registry
 
 
+@pytest.fixture
+def catchup_workspace(tmp_path, monkeypatch):
+    import handoff
+    import preflight
+    import state_guard
+    from lib import catchup
+
+    root = tmp_path.resolve() / "repo"
+    config = root / "config"
+    config.mkdir(parents=True)
+    state = root / "state"
+    state.mkdir()
+    for name in ("goals", "memory", "decisions"):
+        (state / f"{name}.md").write_text(f"# {name.title()}\n", encoding="utf-8")
+    profile = config / "user_profile.yaml"
+    starter = Path(catchup.__file__).resolve().parents[2] / "config/user_profile.starter.yaml"
+    profile.write_bytes(starter.read_bytes())
+    (config / "guardrails.yaml").write_text("output: [{name: device_suppress}]\ndevice_suppress:\n", encoding="utf-8")
+    (config / "domain_registry.yaml").write_text("domains: {}\n", encoding="utf-8")
+    scripts = root / "scripts"
+    scripts.mkdir()
+    (scripts / "pii_guard.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    monkeypatch.setenv("ARTHA_LOCAL_DIR", str(root.parent / "local"))
+    monkeypatch.setenv("ARTHA_STATE_BACKUP_DIR", str(root.parent / "backups"))
+    monkeypatch.setattr(preflight, "ARTHA_DIR", str(root))
+    monkeypatch.setattr(preflight, "SCRIPTS_DIR", str(scripts))
+    monkeypatch.setattr(preflight, "STATE_DIR", str(state))
+    monkeypatch.setattr(handoff, "_PROJECT_ROOT", root)
+    monkeypatch.setattr(state_guard, "STATIC_RECOVERY_CURSOR_PATHS", ())
+    monkeypatch.setattr(catchup, "_root", lambda: root)
+    monkeypatch.setattr("catchup_core.vault.find_age_bin", lambda: "test-age")
+    monkeypatch.setattr("foundation.get_private_key", lambda: "test-key")
+    monkeypatch.setattr("profile_loader.get", lambda *args: "UTC")
+    monkeypatch.setattr(catchup, "_preflight_writes", lambda: (None, False))
+    monkeypatch.setattr(catchup, "_skills", lambda: None)
+    monkeypatch.setattr(catchup, "_collect", lambda run: {"results": {}})
+    monkeypatch.setattr(catchup, "_propose", lambda run: None)
+    def unexpected_backup_check(*args, **kwargs):
+        pytest.fail("The start gate must let the existing snapshot path decide backup readiness")
+    monkeypatch.setattr(preflight, "check_state_backup", unexpected_backup_check)
+    return root, profile
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _module_leaves_production_paths_alone(request):
     """Fail the module that touched state/, briefings/ and the other production paths, not just the session."""

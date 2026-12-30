@@ -36,15 +36,17 @@ Last catch-up: [N] hrs ago | Emails: [N] | Period: since [date/time]
 
 ### [other domains with new items — omit domains with no activity]
 
+Learning, <Month YYYY>: [monthly paragraph, only when due: §8.2]
+
 ━━ 🎯 GOAL PULSE ━━━━━━━━━━━━━━━━━━━━━━━━━
 [GOAL NAME]  ████████░░  80%  ON TRACK  → Leading: [indicator] [value] [↑↓→]
 [GOAL NAME]  ████░░░░░░  40%  AT RISK   ⚠️ Leading: [indicator] [alert]
 [SPRINT] [name]  ██████░░░░  60%  Day 18/30  ← (if sprint active)
-(omit if goals.md is empty)
+(omit when §8.2 allows no Goal mention)
 
-**Goal Heartbeat** (≤2 lines, non-weekly briefings only — omit when all goals healthy):
+**Goal Heartbeat** (≤2 lines, non-weekly briefings only — omit when §8.2 allows no Goal mention):
 ⚡ [G-NNN: issue description] · [G-NNN: issue description]
-Show ONLY if any active goal has: `next_action_date` in the past, OR `last_progress` > 14 days, OR metric pace deviation > 20%. Silent when all goals are on track (UX-1). This prevents the 5-day blindspot between weekly reviews. On weekly summary days, fold into § Goal Review instead.
+Use the §8.2 Briefing rule; put the `Decide G-NNN:` question here when due. On weekly summary days, put decisions first in § Goal Review instead.
 
 ━━ 🤝 RELATIONSHIP PULSE ━━━━━━━━━━━━━━━━━
 • On cadence: [N] close family · [N] friends | Overdue: [N reconnects]
@@ -84,6 +86,17 @@ The application adds the PII footer after checking the final Briefing.
 - Empty sections are **stated**, not hidden: write "No new activity." not silence
 - Domain items in prose bullets (not tables) — 1 sentence per item
 - Goal pulse uses fixed-width bars for visual consistency
+- **Goal Briefing rule (all Personal Goals).** Follow `## Goals in this Briefing` in the digest; it has already applied the dates. Outside the weekly Goal Review, mention a Goal only when this run recorded a result, new number or another new fact; its target or next action is within 7 days, before or after today; its target or next action passed since the last archived Briefing (name a missed date once after an absence); someone else set the date and it is within 30 days; or it is the `Decide` Goal. This covers scored items, Goal Pulse, pace warnings, coaching and cross-domain checks. Open Items keep their own rules. The weekly Goal Review keeps its full scorecard; explicit `goals` and `/power` views still show days since progress with a 30-day threshold.
+- **Where decisions go.** A Goal or roadmap in a `Decide` line is named nowhere else in that Briefing. `## Decisions due` lists candidates only; skip anything this run changed or learned something new about. Ask about the first one left. In Standard and Deep on non-weekly days, put `Decide G-NNN:` on Goal Heartbeat; in Digest, put the first after the top three per Domain. On the weekly day, the section is GOAL REVIEW: put one `Decide` line per Goal in `## Decisions due`, first, one line each; there is no Goal Heartbeat that day. Flash and Headline leave it out. If a planning follow-up already asks about the same Goal that day, omit `Decide`. "Keep" and silence change nothing.
+  Say that this is due, and its review or target date, only in the Decide line. Not in ONE THING, the Learning paragraph, a Domain summary or anywhere else. ONE THING is something other than this decision.
+- **Learning.** Say nothing unless a result was recorded, a Goal needs a decision, or news changes a plan. Use at most three lines and one suggestion. The weekly Goal scorecard does not count toward these. Do not reword a declined suggestion. If unsure, leave it out. A real expiry is an Open Item.
+  - **Order.** Alerts, deadlines, Open Items and coverage gaps follow their own rules. After them comes a new fact that changes a commitment. Then comes one decision. Add one news suggestion only if there is no question. Weekly or monthly Learning lines come last, if there is room.
+  - **Monthly paragraph.** Start it exactly with `Learning, <Month YYYY>:`, for example `Learning, March 2031:`. Give the strongest results of the month just before this one, and one next step. Its next step does not mention the review.
+  - Use it only in Standard, Deep, weekly and monthly formats. Flash, Headline and Digest do not use it up. If there is no room, it waits for a longer Briefing in the same month.
+  - Show it once. If archiving failed, show it again. If only a later backup step failed, do not.
+  - Leave out `partial`, `disputed` and unknown-date results, including any result this run disputes. An empty month gets no paragraph. Never write one for an older month.
+  - A result recorded after its month was summarized is named once, in the run that records it.
+  - State each Learning fact once. If the Goal Review already gives it, leave it out of the paragraph.
 - ONE THING is always specific: "Call Dr. Smith to confirm [child]'s appointment" not "Handle health matters"
 - Footer shows signal-to-noise ratio (actionable items / total emails processed)
 - **Coverage line (mandatory, every format).** On the configured owner terminal place the current Fetch Step 4 `Coverage:` line under the title. In a full writable Catch-up, `--catchup finish` writes the Coverage line itself and returns the final text: show all of that text in your answer. For cached or read-only routes, run `scripts/stale_banner.py --coverage-line` with the Artha interpreter. Keep private personal archive paths in owner-terminal review.
@@ -123,12 +136,15 @@ Kids, Calendar, and low-sensitivity domains display normally in email.
 ## Domain Summaries
 [One paragraph per active domain with week's highlights]
 
-## Goal Progress
+Learning, <Month YYYY>: [monthly paragraph, only when due: §8.2]
+
+## GOAL REVIEW
 [Full scorecard with week-over-week trend arrows ↑↓→ and leading indicator status]
 
-### § Goal Review (fold into weekly summary when `generate_weekly_summary == true`)
+### GOAL REVIEW (fold into weekly summary when `generate_weekly_summary == true`)
 ```
 ━━ 🎯 GOAL REVIEW — Week of [Mon]–[Sun] ━━━━━━━━━━━━━━
+[Decide G-NNN: …] (one line per Goal in `## Decisions due`, first; no Goal Heartbeat this day)
 [G-NNN] [GOAL NAME]         [STATUS LABEL]   [brief note]
 [G-NNN] [GOAL NAME]         [STATUS LABEL]   [brief note]
 [COACHING NUDGE from Step 8s — fold here on weekly days]
@@ -137,7 +153,7 @@ Kids, Calendar, and low-sensitivity domains display normally in email.
 Status label definitions:
 - **ON TRACK** — metric pace ≥ expected, or milestone `next_action` not overdue
 - **NEEDS_ACTION** — `next_action_date` is in the past
-- **STALE** — `last_progress` > 14 days
+- **STALE** — `last_progress` > 30 days
 - **OFF PACE** — outcome goal: actual progress pace < required pace to hit `target_date`
 - **STREAK BROKEN** — habit goal: `last_completed` > cadence window (Phase 2)
 - **PARKED** — `status: parked` (dim display, show parked_reason)
@@ -192,6 +208,7 @@ Period: [start date] → [end date] | [N] emails | [N] days
 ━━ TOP 3 PER ACTIVE DOMAIN ━━━━━━━━━━━━━━
 [domain]: [item 1] | [item 2] | [item 3]
 [...other active domains...]
+[Decide G-NNN: …] (first remaining candidate, after the top three per Domain)
 
 ━━ 💡 ONE THING ━━━━━━━━━━━━━━━━━━━━━━━━━━
 [Single most important insight with score]
@@ -236,7 +253,7 @@ Extends standard briefing with analysis sections. Intended for Sunday catch-ups 
 [What-if analysis for top scenario]
 
 ━━ 🧠 COACHING ━━━━━━━━━━━━━━━━━━━━━━━━━━
-[Extended coaching section — multiple goals reviewed]
+[Extended coaching: name only Goals allowed by §8.2]
 [Obstacle anticipation for upcoming milestones]
 [Behavioral pattern observations]
 
@@ -261,11 +278,12 @@ Generated automatically when `generate_monthly_retro = true` (Step 3). Saved to 
 - Action acceptance rate: [N]% ([N] proposed · [N] accepted · [N] deferred · [N] declined)
 
 ## Goal Progress
-[Each active goal: start-of-month vs end-of-month progress % + trend arrow]
-[Any sprints: started, closed, paused this month]
+[Only Goals allowed by §8.2: start-of-month vs end-of-month progress % + trend arrow]
+[Any sprints for those Goals: started, closed, paused this month]
 
 ## Domain Highlights
 [One 2–3 sentence summary per active domain — what happened, any notable changes]
+Learning: [one line that points to the monthly paragraph, only if there was a result or a decision]
 
 ## Decisions Logged This Month
 [List DEC-NNN entries logged or resolved this month]
@@ -482,7 +500,7 @@ ARTHA · [Day, Month Day]
 
 📅 [N] events ([event 1 time · event 2 time · ...])
 📋 [N] overdue · [N total] open
-🎯 [Goal 1]: [status one word] · [Goal 2]: [status] [if relevant]
+🎯 [Goal 1]: [status one word] · [Goal 2]: [status] [only if §8.2 allows; no Decide line]
 🤝 Overdue: [name] ([N] days) [if present]
 
 Say "show everything" for the full briefing, or ask about any domain.
@@ -500,7 +518,7 @@ Nothing urgent today.
 
 📅 [N] events ([event 1] · [event 2] [if present])
 📋 [N] items open · none overdue
-🎯 [Summary of goal status if any goals active]
+🎯 [Goal summary only if §8.2 allows; no Decide line]
 
 Say "show everything" for the full picture.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -522,8 +540,8 @@ Say "show everything" for the full picture.
    not a full event list. "Show everything" expands to full calendar block.
 
 5. **Items and goals are summary stats.** "4 overdue · 12 open" and
-   "Weight: on track · Example goal: stalled" — enough to know if action is
-   needed, not the full pulse.
+   "Weight: on track · Example goal: target in 3 days" — enough to know if action is
+   needed, not the full pulse. Only mention Goals when §8.2 allows.
 
 6. **Relationships are one line.** Top overdue reconnect only.
 

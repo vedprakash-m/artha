@@ -93,7 +93,7 @@ and what it implies:
 | Travel × Immigration | Visa validity for travel, re-entry requirements, advance parole |
 | Finance × Home | Property tax, utility anomalies, maintenance costs |
 | Employment × Finance | Payroll changes, benefits enrollment, equity vesting |
-| Goals × [All Domains] | Which goals made progress? Which are stalled? |
+| Goals × [All Domains] | Which goals made progress? |
 For each pair: "Connection found: [description]" or "No connection."
 
 Additionally, check for **COMPOUND SIGNALS** — situations where 2+ domains together imply
@@ -107,9 +107,9 @@ something that neither domain alone would surface:
 **Goal Evaluation Protocol (personal pipeline only — Step 1.13):**
 For the `Goals × [All Domains]` pair above, execute these steps before scoring for Personal goals:
 1. For each active goal in `state/goals.md` YAML: check if any OIs completed since last catch-up advance this goal. If yes, note the connection in briefing narrative.
-2. Flag any goal where `next_action_date` is in the past → score as `[U=2 or 3] Goals — [goal title] next action overdue`.
-3. Flag any goal where `last_progress` > 14 days → score as `[U=1] Goals — [goal title] stale (N days)`.
-4. For `type: outcome` goals with `metric`: compute whether pace is on/off track against `target_date`. Off-pace → score as `[U=1] Goals — [goal title] pace deviation`.
+2. Use `## Decisions due` as candidates only. Skip anything this run changed or learned something new about; ask about the first remaining candidate, with `Decide G-NNN:` and the choices shrink, move, park, drop or keep. The weekly Goal Review asks about all remaining candidates, one line each. If a planning follow-up already asks about that Goal today, omit the `Decide` line. "Keep" and silence change nothing.
+3. Follow `## Goals in this Briefing` in the digest; it has already applied the dates. Apply the §8.2 Goal Briefing rule to every mention.
+4. When this run closes, drops or re-dates a Goal that an active learning Goal serves or competes with, say whether the learning Goal is still worth it. Apply the same Briefing rule to other mentions.
 5. Carry all goal findings to Step 8-D for U×I×A scoring.
 
 ---

@@ -71,6 +71,79 @@ def _launcher_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(os.path.expanduser(os.fspath(path))))
 
 
+def _same_venv_python(override: Path) -> bool:
+    if _launcher_key(Path(sys.executable)) == _launcher_key(override):
+        return True
+    if not _in_venv():
+        return False
+    name = override.name.casefold()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    if name != "python" and name != "python3" and not (
+        name.startswith("python3.") and name[len("python3."):].isdigit()
+    ):
+        return False
+    if override.parent.name.casefold() not in {"bin", "scripts"}:
+        return False
+    return _launcher_key(override.parent.parent) == _launcher_key(Path(sys.prefix))
+
+
+def _module_argv(original: list[str], args: list[str], spec: str | None) -> list[str] | None:
+    index = 1
+    while index < len(original):
+        option = original[index]
+        if option in {"-W", "-X", "--check-hash-based-pycs"}:
+            index += 2
+            continue
+        if option.startswith("--check-hash-based-pycs="):
+            index += 1
+            continue
+        if not option.startswith("-") or option.startswith("--") or option == "-":
+            return None
+        for offset, flag in enumerate(option[1:], start=2):
+            if flag == "m":
+                module = option[offset:]
+                if not module:
+                    index += 1
+                    if index == len(original):
+                        return None
+                    module = original[index]
+                if not module or (spec and spec not in {module, f"{module}.__main__"}):
+                    return None
+                if list(original[index + 1:]) != list(args):
+                    return None
+                return list(original[1:])
+            if flag in {"W", "X"}:
+                if offset == len(option):
+                    index += 1
+                break
+            if flag not in "bBdEiIOPqRsSuvx":
+                return None
+        index += 1
+    return None
+
+
+def _reexec_argv() -> list[str] | None:
+    """Keep module and interpreter options when Python supplied the original argv."""
+    if not sys.argv or sys.argv[0] in {"", "-", "-c"}:
+        return None
+    original = list(getattr(sys, "orig_argv", ()))
+    if sys.argv[0] == "-m":
+        # Python sets this placeholder while importing a package's __init__.
+        return _module_argv(original, sys.argv[1:], None) if original else None
+    main = sys.modules.get("__main__")
+    main_file = getattr(main, "__file__", None)
+    if original and main_file and _launcher_key(Path(sys.argv[0])) == _launcher_key(Path(main_file)):
+        spec = getattr(getattr(main, "__spec__", None), "name", None)
+        if spec:
+            return _module_argv(original, sys.argv[1:], spec)
+        return original[1:]
+    if main_file and _launcher_key(Path(sys.argv[0])) == _launcher_key(Path(main_file)):
+        if getattr(getattr(main, "__spec__", None), "name", None):
+            return None
+    return sys.argv
+
+
 def _validated_override() -> Path | None:
     raw = os.environ.get("ARTHA_PYTHON")
     if not raw:
@@ -183,7 +256,7 @@ def reexec_in_venv(mode: str = "standard") -> None:
 
     In "standard" mode:
         - If already in a venv, do nothing (assume correct venv).
-        - If venv exists, os.execv into it with the same argv.
+        - If venv exists, os.execv into it with the same invocation when replayable.
         - If venv missing, print an error and sys.exit(1).
 
     In "preflight" mode:
@@ -207,9 +280,7 @@ def reexec_in_venv(mode: str = "standard") -> None:
     override = _validated_override()
     override_matches_running = False
     if override is not None:
-        override_matches_running = (
-            _launcher_key(Path(sys.executable)) == _launcher_key(override)
-        )
+        override_matches_running = _same_venv_python(override)
     reexec_target = os.environ.get("ARTHA_BOOTSTRAP_REEXEC_TARGET")
     if (
         override is not None
@@ -233,6 +304,14 @@ def reexec_in_venv(mode: str = "standard") -> None:
 
     venv_py = _venv_python()
 
+    reexec_argv = _reexec_argv()
+    if reexec_argv is None:
+        print(
+            f"ERROR: nothing was run or saved; run this command with {venv_py}.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
     if mode == "preflight":
         if not venv_py.exists():
             _create_venv_and_install()
@@ -246,9 +325,9 @@ def reexec_in_venv(mode: str = "standard") -> None:
         )
         sys.exit(1)
 
-    # Re-exec this script inside the venv Python, preserving all argv.
+    # Re-exec this invocation inside the venv Python, preserving module options.
     os.environ["ARTHA_BOOTSTRAP_REEXEC_TARGET"] = _launcher_key(venv_py)
-    os.execv(str(venv_py), [str(venv_py)] + sys.argv)
+    os.execv(str(venv_py), [str(venv_py)] + reexec_argv)
 
 
 def setup_artha_dir() -> Path:

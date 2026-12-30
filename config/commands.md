@@ -15,6 +15,7 @@ this file if present for local additions.
 | `items`, `what's open`, `what's overdue` | `items:add`, `items:done`, `items:defer`, `items:quick` | `/items`, `/items <sub-command>` | Personal Open Items | Read and, only with an approved action, update `state/open_items.md` through its owner |
 | `goals`, `goal progress`, `sprint` | `goals:sprint new`, `goals:sprint pause`, `goals:sprint close`, `goals:leading` | `/goals`, `/goals <sub-command>` | Personal Goals | Read the exact registered `state/goals.md`; Personal `goals:leading` is unavailable; distinguish authored and derived observations |
 | `domain <X>`, `<X> status` | — | `/domain <X>` | One Personal Domain | Resolve `prompt_file` and `state_file` in the domain registry; reject missing or held routes |
+| Whether, what or how to learn; news about a course or book I use | — | — | Personal Learning | If the Learning Domain is enabled on this device, read `prompts/learning.md` first, then answer. Not for Work, children's schooling or engineering tasks. |
 | `content`, `draft a post` | `content:calendar`, `content:draft`, `content:approve`, `content:posted`, `content:dismiss`, `content:voice`, `content:threads` | `/content`, `/pr`, `/stage` | Personal content; publication needs explicit approval | Read `state/pr_manager.md` and `state/gallery.yaml` |
 | `guide`, `show commands` | `guide:work`, `guide:system`, `guide:setup`, `guide:content` | `/guide` | Read-only command discovery | Show this matrix and the applicable detail section |
 | `health`, `system status`, `is everything OK` | `health:connections`, `health:quality`, `health:cost`, `health:privacy`, `health:changes` | `/health`, `/status`, `/eval`, `/cost`, `/privacy`, `/diff` | Read-only system health | Run Windows `& "$env:USERPROFILE\.artha-venvs\.venv-win\Scripts\python.exe" scripts/preflight.py --read-only`, Mac `~/.artha-venvs/.venv/bin/python scripts/preflight.py --read-only`; distinguish unavailable from failed |
@@ -162,7 +163,7 @@ Show 2-week trend if available.
 ### `domain <name>`
 Deep-dive into one domain. Resolve its registered `state_file` and `prompt_file`;
 use an explicit promptless handler only when the registry names one. A missing or held
-route stays unavailable. Display:
+route stays unavailable. If the Domain's prompt has a `## Domain view` section, follow it instead of this list. Display:
 - Last updated timestamp
 - All active items (not archived) with status
 - Any open alerts for this domain
@@ -676,7 +677,7 @@ If topic not recognized: "I don't have specific state data for '[topic]' but her
 ### `/power`
 **Power Half Hour** — focused 30-minute session. Artha becomes a rapid-fire action assistant:
 1. Lists all open items due ≤7 days (ordered by U×I×A score)
-1.5. **Goal Check:** Surface any active goals where `next_action_date` is today or past, OR where `last_progress` > 14 days. Max 2 lines. Synthetic example: "⚡ G-NNN next action overdue ([next action] was due [day]). G-NNN still parked [N]d." If all goals are healthy, skip silently (UX-1).
+1.5. **Goal Check:** Surface any active goals where `next_action_date` is today or past, OR where `last_progress` > 30 days. Max 2 lines. Synthetic example: "⚡ G-NNN next action overdue ([next action] was due [day]). G-NNN still parked [N]d." If all goals are healthy, skip silently (UX-1).
 2. Presents each item with FNA annotation
 3. For each item: "Done / Defer / Escalate / Skip?"
 4. Executes approved actions (email draft, calendar event) with minimal friction

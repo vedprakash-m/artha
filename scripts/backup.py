@@ -310,6 +310,16 @@ def load_backup_registry(*, scope: str = "combined-state-files") -> list:
             "restore_path": "state/mychronicles_inventory.md.age",
         })
 
+    library = state_dir / "learning_library.md"
+    if library.is_file():
+        entries = [entry for entry in entries if entry["restore_path"] != "state/learning_library.md"]
+        entries.append({
+            "name": "learning_library",
+            "source_type": "state_plain",
+            "source_path": library,
+            "restore_path": "state/learning_library.md",
+        })
+
     if scope == "combined-state-files":
         career = artha_dir / WORK_CAREER_STATE
         if career.is_file():

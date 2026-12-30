@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
 import sys
+import venv
 from pathlib import Path
 from unittest.mock import MagicMock
 from types import SimpleNamespace
@@ -155,6 +157,7 @@ class TestReexecAlreadyInVenv:
         monkeypatch.delenv("ARTHA_NO_REEXEC", raising=False)
         monkeypatch.setenv("ARTHA_PYTHON", str(override))
         monkeypatch.setattr(bs, "_in_venv", lambda: True)
+        monkeypatch.setattr(sys, "argv", ["synthetic.py"])
         exec_called = []
         monkeypatch.setattr(os, "execv", lambda *args: exec_called.append(args))
 
@@ -175,6 +178,7 @@ class TestReexecAlreadyInVenv:
         monkeypatch.delenv("ARTHA_NO_REEXEC", raising=False)
         monkeypatch.setattr(bs, "_in_venv", lambda: True)
         monkeypatch.setattr(sys, "executable", str(running))
+        monkeypatch.setattr(sys, "argv", ["synthetic.py"])
         monkeypatch.setattr(
             Path,
             "resolve",
@@ -344,3 +348,219 @@ def test_matching_override_runs_preflight_dependency_check(tmp_path, monkeypatch
     bs.reexec_in_venv(mode="preflight")
 
     dependencies.assert_called_once_with()
+
+
+@pytest.fixture
+def bootstrap_subprocess(tmp_path):
+    target = tmp_path / "venv"
+    venv.EnvBuilder(with_pip=False).create(target)
+    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
+    env = os.environ.copy()
+    for name in ("ARTHA_NO_REEXEC", "ARTHA_BOOTSTRAP_REEXEC_TARGET", "ARTHA_PYTHON"):
+        env.pop(name, None)
+    env["PYTHONPATH"] = str(_SCRIPTS_DIR)
+    env["ARTHA_PYTHON"] = str(python)
+    marker = tmp_path / "marker.txt"
+
+    def run(interpreter, args, *, source=None, override=True):
+        child_env = env.copy()
+        if not override:
+            child_env.pop("ARTHA_PYTHON")
+        return subprocess.run(
+            [str(interpreter), *map(str, args)],
+            input=source, capture_output=True, text=True, cwd=tmp_path, env=child_env,
+            timeout=15,
+        )
+
+    return python, marker, run
+
+
+_BOOTSTRAP_CALL = "from _bootstrap import reexec_in_venv; reexec_in_venv()"
+
+
+@pytest.mark.parametrize("form", ["stdin", "command", "command-with-argument", "implicit-stdin"])
+@pytest.mark.parametrize("mode", ["standard", "preflight"])
+def test_non_replayable_program_refuses_without_running_or_saving(bootstrap_subprocess, form, mode):
+    python, marker, run = bootstrap_subprocess
+    source = (
+        "from pathlib import Path\n"
+        "from lib.state_writer import write_current\n"
+        f"from _bootstrap import reexec_in_venv; reexec_in_venv(mode={mode!r})\n"
+        f"Path({str(marker)!r}).write_text('saved')\n"
+        "print('ran')\n"
+    )
+    args = {
+        "stdin": ["-"],
+        "command": ["-c", source],
+        "command-with-argument": ["-c", source, "print('wrong program')"],
+        "implicit-stdin": [],
+    }[form]
+
+    result = run(sys._base_executable, args, source=source if form in {"stdin", "implicit-stdin"} else None)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"ERROR: nothing was run or saved; run this command with {python}.\n"
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("launch", ["python", "python3"])
+@pytest.mark.parametrize("override", [False, True])
+def test_same_venv_aliases_never_restart(bootstrap_subprocess, launch, override):
+    python, marker, run = bootstrap_subprocess
+    if os.name == "nt" and launch == "python3":
+        pytest.skip("Windows venvs provide python.exe")
+    interpreter = python.parent / (launch + (".exe" if os.name == "nt" else ""))
+    if not interpreter.exists():
+        pytest.skip("virtual environment has no alternate launcher")
+    source = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"{_BOOTSTRAP_CALL}\n"
+        f"Path({str(marker)!r}).write_text(sys.executable)\n"
+        "print('ran')\n"
+    )
+
+    result = run(interpreter, ["-"], source=source, override=override)
+
+    assert result.returncode == 0
+    assert result.stdout == "ran\n"
+    assert result.stderr == ""
+    assert marker.read_text() == str(interpreter)
+
+
+def test_state_writer_import_alone_does_not_trigger_reexec(bootstrap_subprocess):
+    _, marker, run = bootstrap_subprocess
+    source = (
+        "from lib.state_writer import write_current\n"
+        "from _bootstrap import reexec_in_venv\n"
+        f"from pathlib import Path; Path({str(marker)!r}).write_text('imported')\n"
+        "print('imported')\n"
+    )
+
+    result = run(sys._base_executable, ["-"], source=source)
+
+    assert result.returncode == 0
+    assert result.stdout == "imported\n"
+    assert result.stderr == ""
+    assert marker.read_text() == "imported"
+
+
+def test_foundation_import_triggers_reexec_during_snapshot_setup(bootstrap_subprocess):
+    python, marker, run = bootstrap_subprocess
+    source = (
+        "from lib.state_writer import write_current\n"
+        "from lib.state_snapshot import _vault_for_snapshots\n"
+        f"_vault_for_snapshots({str(marker.parent)!r})\n"
+        f"from pathlib import Path; Path({str(marker)!r}).write_text('saved')\n"
+        "print('ran')\n"
+    )
+
+    result = run(sys._base_executable, ["-"], source=source)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == f"ERROR: nothing was run or saved; run this command with {python}.\n"
+    assert not marker.exists()
+
+
+def test_safe_script_reexec_preserves_argv_and_saves(bootstrap_subprocess, tmp_path):
+    python, marker, run = bootstrap_subprocess
+    script = tmp_path / "script.py"
+    script.write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"{_BOOTSTRAP_CALL}\n"
+        f"Path({str(marker)!r}).write_text(sys.executable)\n"
+        "print(sys.argv[1])\n"
+    )
+
+    result = run(sys._base_executable, [script, "argument"])
+
+    assert result.returncode == 0
+    assert result.stdout == "argument\n"
+    assert result.stderr == ""
+    assert marker.read_text() == str(python)
+
+
+def test_module_reexec_preserves_package_relative_imports(bootstrap_subprocess, tmp_path):
+    python, marker, run = bootstrap_subprocess
+    package = tmp_path / "sample_package"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "value.py").write_text("VALUE = 'module ran'\n")
+    (package / "__main__.py").write_text(
+        f"{_BOOTSTRAP_CALL}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from .value import VALUE\n"
+        f"Path({str(marker)!r}).write_text(sys.executable)\n"
+        "print(VALUE, sys.argv[1])\n"
+    )
+
+    result = run(sys._base_executable, ["-m", "sample_package", "argument"])
+
+    assert result.returncode == 0
+    assert result.stdout == "module ran argument\n"
+    assert result.stderr == ""
+    assert marker.read_text() == str(python)
+
+
+@pytest.mark.parametrize("module_form", ["separate", "joined", "combined", "combined-joined"])
+def test_package_init_reexec_preserves_module_and_arguments(bootstrap_subprocess, tmp_path, module_form):
+    python, marker, run = bootstrap_subprocess
+    package = tmp_path / "sample_package"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "import sys\n"
+        "assert sys.argv[0] == '-m'\n"
+        + ("assert sys.dont_write_bytecode\n" if module_form.startswith("combined") else "")
+        + f"{_BOOTSTRAP_CALL}\n"
+    )
+    (package / "__main__.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text(sys.executable)\n"
+        "print('package ran', sys.argv[1])\n"
+    )
+    args = {
+        "separate": ["-m", "sample_package"],
+        "joined": ["-msample_package"],
+        "combined": ["-Bm", "sample_package"],
+        "combined-joined": ["-uBmsample_package"],
+    }[module_form]
+
+    result = run(sys._base_executable, [*args, "argument"])
+
+    assert result.returncode == 0
+    assert result.stdout == "package ran argument\n"
+    assert result.stderr == ""
+    assert marker.read_text() == str(python)
+
+
+@pytest.mark.parametrize("original", [
+    [],
+    ["python", "-m"],
+    ["python", "-Bm"],
+    ["python", "-m", "sample_package", "different"],
+    ["python", "-c", "sample_package", "argument"],
+    ["python", "-Wm", "sample_package", "argument"],
+])
+def test_unverified_package_init_module_refuses_reexec(tmp_path, monkeypatch, capsys, original):
+    override = tmp_path / "python"
+    override.write_text("synthetic")
+    monkeypatch.setenv("ARTHA_PYTHON", str(override))
+    monkeypatch.delenv("ARTHA_NO_REEXEC", raising=False)
+    monkeypatch.delenv("ARTHA_BOOTSTRAP_REEXEC_TARGET", raising=False)
+    monkeypatch.setattr(bs, "_in_venv", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["-m", "argument"])
+    monkeypatch.setattr(sys, "orig_argv", original)
+    exec_mock = MagicMock()
+    monkeypatch.setattr(os, "execv", exec_mock)
+
+    with pytest.raises(SystemExit) as exc:
+        bs.reexec_in_venv()
+
+    assert exc.value.code == 1
+    assert capsys.readouterr().err == f"ERROR: nothing was run or saved; run this command with {override}.\n"
+    exec_mock.assert_not_called()

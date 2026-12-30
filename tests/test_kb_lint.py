@@ -292,6 +292,17 @@ class TestP3Todos:
         result = kb.run_lint(state_dir=state_dir, passes={"P3"})
         assert not any(f.pass_id == "P3-todo" for f in result.findings)
 
+    def test_learning_library_title_markers_are_not_todos(self, kb_dir):
+        state_dir = kb_dir / "state"
+        content = _make_fm(domain="learning_library") + "\n| LIB-1 | book | TODO TBD PLACEHOLDER |\n"
+        _write_state(state_dir, "learning_library.md", content)
+        _write_state(state_dir, "learning.md", _make_fm(domain="learning") + "\nTODO\n")
+        kb = _get_kb_lint()
+        result = kb.run_lint(state_dir=state_dir, passes={"P3"})
+        assert [(finding.domain, finding.pass_id) for finding in result.findings] == [
+            ("learning", "P3-todo"),
+        ]
+
     def test_max_5_todo_findings_per_file(self, kb_dir):
         state_dir = kb_dir / "state"
         todos = "\n".join(f"TODO item {i}" for i in range(10))
