@@ -676,6 +676,42 @@ def test_count_linear_for_five_thousand_items_and_fifteen_hundred_results():
     assert elapsed < 10
 
 
+def test_count_looks_up_membership_and_acquisition_once(monkeypatch):
+    from lib import learning_library as lib
+    text = library([item(), item("LIB-2", "book", "Gift"), item("LIB-3", "course", "Course")],
+                   [copy(), copy("LIB-2", got="gift"), copy("LIB-3", got="subscription")])
+    parsed = lib.parse_library(text)
+    comparisons = splits = 0
+    original = lib.Item.__eq__
+    def equal(left, right):
+        nonlocal comparisons
+        comparisons += 1
+        return original(left, right)
+    class Got(str):
+        def split(self, *args, **kwargs):
+            nonlocal splits
+            splits += 1
+            return super().split(*args, **kwargs)
+    monkeypatch.setattr(lib.Item, "__eq__", equal)
+    monkeypatch.setattr(lib, "parse_library", lambda _: parsed)
+    for row in parsed.copies:
+        row.got = Got(row.got)
+    result = lib.count(text, learning="")
+    assert (result.owned, result.bought, result.unfinished, result.finished) == (2, 1, 3, 0)
+    assert "books gift: 1" in result.output and "courses subscription: 1" in result.output
+    assert comparisons == 0
+    assert splits == 3
+
+
+def test_count_keeps_duplicate_rows_and_distinct_purchase_ids():
+    from lib.learning_library import count
+    text = library([item(), item(), item(status="read before")], [copy(), copy()])
+    result = count(text, learning="")
+    assert (result.owned, result.bought, result.unfinished, result.finished) == (3, 1, 2, 1)
+    assert "books owned: 3" in result.output and "books no finish recorded: 2" in result.output
+    assert "books bought, no finish recorded: 2" in result.output
+
+
 def test_add_list_five_hundred_new_against_five_thousand_uses_cheap_filter(paths, capsys):
     target, local = paths
     target.write_text(library([item(f"LIB-{n}", title=f"Catalog{n:04d}") for n in range(1, 5001)]))

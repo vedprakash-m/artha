@@ -630,14 +630,13 @@ def count(text, *, year=None, since=None, learning=None):
                 continue
             finished.setdefault(id_, []).append(row.date)
     eligible = {row.id for row in parsed.items if not row.status.startswith("same as ") and row.kind != "portal"}
-    def got_group(row):
-        values = {copy.got.split(" ", 1)[0] for copy in copies[row.id]}
-        return next((value for value in ("bought", "gift", "subscription", "borrowed", "sample")
-                     if value in values), "not confirmed")
-    owned = [row for row in parsed.items if row.id in eligible and got_group(row) in {"bought", "gift"}]
-    purchases = {id_ for id_ in eligible if any(copy.got.startswith("bought") for copy in copies[id_])}
-    no_finish = [row for row in parsed.items if row.id in eligible and got_group(row) not in {"borrowed", "sample"}
-                 and row.id not in finished and row.status != "read before"]
+    got = {id_: {copy.got.split(" ", 1)[0] for copy in copies[id_]} for id_ in eligible}
+    groups = {id_: next((value for value in ("bought", "gift", "subscription", "borrowed", "sample")
+                         if value in values), "not confirmed") for id_, values in got.items()}
+    owned_lines = {row.line for row in parsed.items if row.id in eligible and groups[row.id] in {"bought", "gift"}}
+    purchases = {id_ for id_ in eligible if "bought" in got[id_]}
+    unfinished_lines = {row.line for row in parsed.items if row.id in eligible and groups[row.id] not in {"borrowed", "sample"}
+                        and row.id not in finished and row.status != "read before"}
     cutoff = date.fromisoformat(since) if isinstance(since, str) else since
     def is_finished(row):
         if any((year is None and cutoff is None) or (day is not None and (year is None or day.year == year)
@@ -646,24 +645,25 @@ def count(text, *, year=None, since=None, learning=None):
         return row.status == "read before" and year is None and cutoff is None
     in_period = sum(is_finished(row) for row in parsed.items if row.id in eligible and row.kind == "book")
     courses_finished = sum(is_finished(row) for row in parsed.items if row.id in eligible and row.kind == "course")
-    result = Counts(len(owned), len(purchases & {row.id for row in owned}), len(no_finish), in_period)
+    result = Counts(len(owned_lines), len(purchases & {row.id for row in parsed.items if row.line in owned_lines}),
+                    len(unfinished_lines), in_period)
     output = [f"owned: {result.owned}", f"bought: {result.bought}", f"no finish recorded: {result.unfinished}",
               f"finished: {result.finished}", f"courses finished: {courses_finished}"]
-    for got in ("borrowed", "gift", "subscription", "sample"):
-        output.append(f"{got}: {len({id_ for id_ in eligible if any(copy.got.startswith(got) for copy in copies[id_])})}")
+    for value in ("borrowed", "gift", "subscription", "sample"):
+        output.append(f"{value}: {sum(value in got[id_] for id_ in eligible)}")
     output.append(f"read before: {sum(row.status == 'read before' for row in parsed.items if row.id in eligible)}")
     if not parsed.items and not parsed.errors:
         output.insert(0, "no items in the library")
     for kind, label in (("book", "books"), ("course", "courses")):
         selected = [row for row in parsed.items if row.id in eligible and row.kind == kind]
-        groups = [f"{label} owned: {sum(row in owned for row in selected)}",
-                  f"{label} gift: {sum(any(copy.got.startswith('gift') for copy in copies[row.id]) for row in selected)}"]
+        totals = [f"{label} owned: {sum(row.line in owned_lines for row in selected)}",
+                  f"{label} gift: {sum('gift' in got[row.id] for row in selected)}"]
         for group in ("subscription", "borrowed", "sample", "not confirmed"):
-            groups.append(f"{label} {group}: {sum(got_group(row) == group for row in selected)}")
-        groups.append(f"{label} bought, no finish recorded: {sum(row.id in purchases and row in no_finish for row in selected)}")
-        groups.append(f"{label} finished: {sum(is_finished(row) for row in selected)}")
-        groups.append(f"{label} no finish recorded: {sum(row in no_finish for row in selected)}")
-        output.append("; ".join(groups))
+            totals.append(f"{label} {group}: {sum(groups[row.id] == group for row in selected)}")
+        totals.append(f"{label} bought, no finish recorded: {sum(row.id in purchases and row.line in unfinished_lines for row in selected)}")
+        totals.append(f"{label} finished: {sum(is_finished(row) for row in selected)}")
+        totals.append(f"{label} no finish recorded: {sum(row.line in unfinished_lines for row in selected)}")
+        output.append("; ".join(totals))
     if parsed.errors or result_errors:
         output.append("total incomplete")
         output.extend(f"line {line}: {reason}" for line, reason in parsed.errors)
